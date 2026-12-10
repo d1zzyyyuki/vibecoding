@@ -3,7 +3,7 @@
 [![CI](https://github.com/d1zzyyyuki/vibecoding/actions/workflows/ci.yml/badge.svg)](https://github.com/d1zzyyyuki/vibecoding/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-个人项目 / 工具合集 · [开发日志](docs/DEVLOG.md) · [AI 使用说明](docs/AI-USAGE.md)
+个人项目 / 工具合集 · [开发日志](docs/DEVLOG.md) · [项目地图](docs/PROJECT-MAP.md) · [工具链](docs/TOOLCHAIN.md) · [发布流程](docs/RELEASE-PROCESS.md) · [AI 使用说明](docs/AI-USAGE.md)
 
 ## 项目
 

@@ -1,0 +1,75 @@
+# 工具链与环境
+
+最后核对：2026-12-10，本机 Windows。
+
+## 基础环境
+
+| 组件 | 版本 / 路径 | 用途 |
+|---|---|---|
+| Windows | NT 10.0.26300.0 | 本机开发环境 |
+| Windows PowerShell | 5.1.26100.9818 | 本地 `.ps1`、CMD 载荷、04 工具 |
+| Git | 2.56.1.windows.1，`D:\dsh\work\git_portable\cmd\git.exe` | 提交、标签、推送 |
+| Node.js | v24.21.0 | 03 扩展测试、会话日志解码 |
+| Python | 3.12.14，`D:\dsh\work\arc-venv\Scripts\python.exe` | 01 测试与构建 |
+| .NET SDK | 8.0.428，`D:\dsh\work\dotnet\dotnet.exe` | 02 构建 |
+| Microsoft Edge | 158.0.4370.61 | 03 CRX 打包与无头测试 |
+
+## 仓库与工作目录
+
+- 仓库：`D:\dsh\work\ArchivePassFinder`
+- 远端：`https://github.com/d1zzyyyuki/vibecoding`
+- 当前工作目录：`D:\dsh`
+- DSH 数据目录：`C:\Users\22700\.dsh`
+- 桌面交付目录：`C:\Users\22700\Desktop`
+- 归档目录：`D:\Github`
+
+## 各项目命令
+
+### 01 ArchivePasswordFinder
+
+```powershell
+cd D:\dsh\work\ArchivePassFinder\01-ArchivePasswordFinder
+& D:\dsh\work\arc-venv\Scripts\python.exe tests\test_smoke.py
+& D:\dsh\work\arc-venv\Scripts\python.exe tests\test_capability.py
+& D:\dsh\work\arc-venv\Scripts\python.exe tests\test_cuda.py
+& D:\dsh\work\arc-venv\Scripts\python.exe tests\test_hashcat.py
+```
+
+依赖固定见 `requirements.txt`；hashcat 运行包由 `tools/get_hashcat.py` 下载并校验 SHA256。
+
+### 02 DiskManager
+
+```powershell
+& D:\dsh\work\dotnet\dotnet.exe build 02-DiskManager\tests\DiskManager.Tests\DiskManager.Tests.csproj -c Release
+& .\02-DiskManager\tests\DiskManager.Tests\bin\Release\net8.0\DiskManager.Tests.exe
+```
+
+### 03 HLTV-AdBlocker
+
+```powershell
+node 03-HLTV-AdBlocker\tests\test_extension.mjs
+powershell -NoProfile -ExecutionPolicy Bypass -File 03-HLTV-AdBlocker\tools\build_crx.ps1
+```
+
+### 04 DSH-SessionKiller
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File 04-DSH-SessionKiller\tools\build-cmd.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File 04-DSH-SessionKiller\tests\run-tests.ps1
+```
+
+## CI
+
+- `.github/workflows/ci.yml`
+- 四个 job：01 Python、02 .NET 8、03 Edge/CDP、04 PowerShell
+- 发布前必须全绿；当前最新工作流运行成功。
+
+## 会话日志解码
+
+当前会话日志：
+
+```text
+C:\Users\22700\.dsh\sessions\--D-dsh--\session-e5863773-696a-4df2-9be3-2855614f91a0\session.v4.jsonl.zstd
+```
+
+该文件是多帧 zstd 首尾拼接，不能整文件一次解压。按魔数 `28 B5 2F FD` 切开，每帧分别调用 Node 的 `zlib.zstdDecompressSync`，再按顺序拼接。当前压缩 9,710,541 字节，解码后 34,533,583 字节、8,719 行；完整解码脚本在 handoff 的 `raw/README.md`。
