@@ -2,6 +2,12 @@
 
 这是一个个人作品集仓库，记录的是实际做过、实际验证过的取舍，而不是补写的完美过程。
 
+## 2026-12-15 · 环境恢复与 fixture 去代理
+
+- `D:\dsh` 丢失后从远端重新克隆仓库，HEAD 与 `23e7b5b` 一致；重装 01 的 Python 3.12 venv（PySide6 6.12.0 等）和 02 的 .NET SDK 8.0.428，恢复 hashcat 运行包并核对 SHA256。
+- 03 的 Edge fixture 在本机系统代理下被劫持成 502；测试启动 Edge 时加 `--no-proxy-server`，18 项全过。
+- 清理 `%TEMP%` 里遗留的 `dsh-cleanup-*.ps1` 后，04 的 46 项测试全过；02 的 38 项测试与完整构建通过。
+
 ## 2026-12-10 · 交接归档
 
 - 补齐 `docs/TOOLCHAIN.md`、`docs/PROJECT-MAP.md`、`docs/RELEASE-PROCESS.md`，让下一个 AI 能直接知道四个项目怎么跑、怎么发版。

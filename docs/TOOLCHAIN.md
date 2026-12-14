@@ -1,18 +1,18 @@
 # 工具链与环境
 
-最后核对：2026-12-10，本机 Windows。
+最后核对：2026-12-15，本机 Windows。
 
 ## 基础环境
 
 | 组件 | 版本 / 路径 | 用途 |
 |---|---|---|
 | Windows | NT 10.0.26300.0 | 本机开发环境 |
-| Windows PowerShell | 5.1.26100.9818 | 本地 `.ps1`、CMD 载荷、04 工具 |
-| Git | 2.56.1.windows.1，`D:\dsh\work\git_portable\cmd\git.exe` | 提交、标签、推送 |
+| Windows PowerShell | 5.1.26100.10248 | 本地 `.ps1`、CMD 载荷、04 工具 |
+| Git | 2.56.1.windows.2，`C:\Program Files\Git\cmd\git.exe` | 提交、标签、推送 |
 | Node.js | v24.21.0 | 03 扩展测试、会话日志解码 |
 | Python | 3.12.14，`D:\dsh\work\arc-venv\Scripts\python.exe` | 01 测试与构建 |
 | .NET SDK | 8.0.428，`D:\dsh\work\dotnet\dotnet.exe` | 02 构建 |
-| Microsoft Edge | 158.0.4370.61 | 03 CRX 打包与无头测试 |
+| Microsoft Edge | 159.0.4402.55 | 03 CRX 打包与无头测试 |
 
 ## 仓库与工作目录
 
@@ -51,6 +51,8 @@ node 03-HLTV-AdBlocker\tests\test_extension.mjs
 powershell -NoProfile -ExecutionPolicy Bypass -File 03-HLTV-AdBlocker\tools\build_crx.ps1
 ```
 
+测试启动 Edge 时固定带 `--no-proxy-server`，避免本机系统代理截获 fixture 请求。
+
 ### 04 DSH-SessionKiller
 
 ```powershell
@@ -62,7 +64,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File 04-DSH-SessionKiller\tests\r
 
 - `.github/workflows/ci.yml`
 - 四个 job：01 Python、02 .NET 8、03 Edge/CDP、04 PowerShell
-- 发布前必须全绿；当前最新工作流运行成功。
+- 发布前必须全绿；2026-12-10 的 `23e7b5b` 工作流运行成功。
 
 ## 会话日志解码
 
