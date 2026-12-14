@@ -76,6 +76,7 @@ const edgeArgs = [
   "--metrics-recording-only",
   "--no-first-run",
   "--no-default-browser-check",
+  "--no-proxy-server",
   "--remote-debugging-port=0",
   `--user-data-dir=${profile}`,
   `--load-extension=${extensionRoot}`,
