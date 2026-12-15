@@ -9,9 +9,10 @@
 | Windows | NT 10.0.26300.0 | 本机开发环境 |
 | Windows PowerShell | 5.1.26100.10248 | 本地 `.ps1`、CMD 载荷、04 工具 |
 | Git | 2.56.1.windows.2，`C:\Program Files\Git\cmd\git.exe` | 提交、标签、推送 |
-| Node.js | v24.21.0 | 03 扩展测试、会话日志解码 |
+| Node.js | v24.21.0 | 03 扩展测试、05 离线测试、会话日志解码 |
 | Python | 3.12.14，`D:\dsh\work\arc-venv\Scripts\python.exe` | 01 测试与构建 |
 | .NET SDK | 8.0.428，`D:\dsh\work\dotnet\dotnet.exe` | 02 构建 |
+| .NET Framework x64 csc | `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` | 05 编译检查 |
 | Microsoft Edge | 159.0.4402.55 | 03 CRX 打包与无头测试 |
 
 ## 仓库与工作目录
@@ -60,11 +61,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File 04-DSH-SessionKiller\tools\b
 powershell -NoProfile -ExecutionPolicy Bypass -File 04-DSH-SessionKiller\tests\run-tests.ps1
 ```
 
+### 05 PolessVergeBridge
+
+```powershell
+cd D:\dsh\work\ArchivePassFinder\05-PolessVergeBridge
+node --test tests\regions.test.cjs
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\Build.ps1
+```
+
+`Build.ps1` 只做 5 个组件的编译检查，输出到被忽略的 `build\`；不要分发测试构建。
+
 ## CI
 
 - `.github/workflows/ci.yml`
-- 四个 job：01 Python、02 .NET 8、03 Edge/CDP、04 PowerShell
-- 发布前必须全绿；2026-12-10 的 `23e7b5b` 工作流运行成功。
+- 五个 job：01 Python、02 .NET 8、03 Edge/CDP、04 PowerShell、05 Node 离线测试与 .NET Framework 编译检查
+- 发布前必须全绿；工作流状态以 GitHub Actions 为准。
 
 ## 会话日志解码
 

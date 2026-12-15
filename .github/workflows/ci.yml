@@ -80,3 +80,19 @@ jobs:
       - name: Run fixture tests
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File 04-DSH-SessionKiller/tests/run-tests.ps1
+
+  project05:
+    name: 05 PolessVergeBridge
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Run offline region tests
+        working-directory: 05-PolessVergeBridge
+        run: node --test tests/regions.test.cjs
+      - name: Compile check five components
+        shell: powershell
+        working-directory: 05-PolessVergeBridge
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\Build.ps1

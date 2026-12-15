@@ -2,6 +2,12 @@
 
 这是一个个人作品集仓库，记录的是实际做过、实际验证过的取舍，而不是补写的完美过程。
 
+## 2026-12-15 · 接入 05 Poless Verge Bridge
+
+- 从 Codex 交接包接入 Poless Verge Bridge 为 `05-PolessVergeBridge`；26 个文件逐个核对 SHA256 与原始换行，未改动源码。
+- 离线测试 `node --test tests/regions.test.cjs` 7 项通过；`tools/Build.ps1` 5 个组件编译检查通过。
+- 更新根 README、项目地图、工具链、AI 使用说明和 CI；作者确认后补充 `05-PolessVergeBridge/LICENSE`（MIT）并在该目录 `.gitignore` 放行；暂未打 tag 或发 Release。
+
 ## 2026-12-15 · 环境恢复与 fixture 去代理
 
 - `D:\dsh` 丢失后从远端重新克隆仓库，HEAD 与 `23e7b5b` 一致；重装 01 的 Python 3.12 venv（PySide6 6.12.0 等）和 02 的 .NET SDK 8.0.428，恢复 hashcat 运行包并核对 SHA256。

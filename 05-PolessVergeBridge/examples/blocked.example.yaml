@@ -1,0 +1,20 @@
+# Build fixture only. Intentionally rejects every request.
+# No real proxy service, DNS configuration, rules feed or outbound is embedded.
+mode: rule
+allow-lan: false
+ipv6: false
+proxy-providers:
+  Poless-Local:
+    type: http
+    url: http://127.0.0.1:17898/nodes.yaml
+    interval: 15
+    health-check: {enable: false}
+    payload:
+      - {name: PolessVPN, type: reject}
+proxy-groups:
+  - name: Poless
+    type: select
+    use: [Poless-Local]
+    empty-fallback: REJECT
+rules:
+  - MATCH,REJECT
