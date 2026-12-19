@@ -2,6 +2,12 @@
 
 这是一个个人作品集仓库，记录的是实际做过、实际验证过的取舍，而不是补写的完美过程。
 
+## 2026-12-19 · 环境复核
+
+- 复核交接包 SHA256SUMS（315/315、155/155）与本地工具链；01–05 共 156 项本地检查通过（47 + 38 + 18 + 46 + 7）。
+- 复核 main `f719b93` 与 origin/main 一致，CI run `50261496425` 五个 job 成功；10 个 tag / 10 个 Release 未动。
+- 修正 `docs/TOOLCHAIN.md` 中已失效的旧会话日志路径；清理 `D:\Github\02-DiskManager` 下的 47 个 `bin/obj` 缓存文件并刷新归档索引。
+
 ## 2026-12-15 · 接入 05 Poless Verge Bridge
 
 - 从 Codex 交接包接入 Poless Verge Bridge 为 `05-PolessVergeBridge`；26 个文件逐个核对 SHA256 与原始换行，未改动源码。

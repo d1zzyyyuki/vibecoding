@@ -1,6 +1,6 @@
 # 工具链与环境
 
-最后核对：2026-12-15，本机 Windows。
+最后核对：2026-12-19，本机 Windows。
 
 ## 基础环境
 
@@ -79,10 +79,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Build.ps1
 
 ## 会话日志解码
 
-当前会话日志：
+DSH 会话日志位于：
 
 ```text
-C:\Users\22700\.dsh\sessions\--D-dsh--\session-e5863773-696a-4df2-9be3-2855614f91a0\session.v4.jsonl.zstd
+C:\Users\22700\.dsh\sessions\<工作区目录>\<session-id>\session.v4.jsonl.zstd
 ```
 
-该文件是多帧 zstd 首尾拼接，不能整文件一次解压。按魔数 `28 B5 2F FD` 切开，每帧分别调用 Node 的 `zlib.zstdDecompressSync`，再按顺序拼接。当前压缩 9,710,541 字节，解码后 34,533,583 字节、8,719 行；完整解码脚本在 handoff 的 `raw/README.md`。
+2026-12-10 交接用的旧会话（`--D-dsh--\session-e5863773-696a-4df2-9be3-2855614f91a0`）日志已不在本机；2026-12-19 复核时 `.dsh\sessions` 只保留当天新会话。该旧日志的存档在交接包 `raw/` 内：压缩 9,710,541 字节，解码后 34,533,583 字节、8,719 行。
+
+会话日志是多帧 zstd 首尾拼接，不能整文件一次解压。按魔数 `28 B5 2F FD` 切开，每帧分别调用 Node 的 `zlib.zstdDecompressSync`，再按顺序拼接。完整解码脚本见交接包 `raw/README.md`。
