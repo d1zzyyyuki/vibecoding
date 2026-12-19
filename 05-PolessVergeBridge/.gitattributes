@@ -7,3 +7,5 @@
 *.ps1 diff
 *.json diff
 *.yaml diff
+# Preserve the original CRLF file while checking spaces before the CR.
+windows/PolessSubscription.cs whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

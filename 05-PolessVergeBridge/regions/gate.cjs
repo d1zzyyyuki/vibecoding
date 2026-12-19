@@ -8,8 +8,9 @@ class Selection {
     this.busy=false;this.lifetime=io.lifetime||3500;this.nextRetry=0;this.retry=0
   }
   epoch(){return this.id}
+  fresh(now=Date.now()){return now>=this.last&&now-this.last<this.lifetime}
   allows(code){return byCode.has(code)&&this.phase==='ready'&&this.target===code&&this.geo===code&&this.panel===code&&
-    Date.now()-this.last<this.lifetime}
+    this.fresh()}
   pending(code){return code===this.target&&['settling','switching','verifying','checking'].includes(this.phase)}
   blocked(code){return code===this.target&&this.phase==='blocked'}
   emit(phase,reason=''){
@@ -22,11 +23,11 @@ class Selection {
   }
   observe(code){
     const now=Date.now()
-    const continuous=!!(this.target&&now-this.last<this.lifetime)
+    const continuous=!!this.target&&this.fresh(now)
     this.last=now
     if(!byCode.has(code)&&code!=='FOLLOW')return this.lost()
-    if(this.target===code){
-      if(this.phase==='blocked'&&this.nextRetry&&now>=this.nextRetry){
+    if(this.target===code&&continuous){
+      if(!this.busy&&this.phase==='blocked'&&this.nextRetry&&now>=this.nextRetry){
         this.nextRetry=0;this.start(false)
       }
       if(this.phase==='settling'&&now>=this.due&&!this.busy)this.start(this.pendingClick)
@@ -44,15 +45,18 @@ class Selection {
     this.reset();this.target='';this.last=0;this.emit('idle','verge-unavailable')
   }
   clientChange(){
-    if(!byCode.has(this.target)||this.busy||this.phase==='settling')return
-    this.reset();this.due=Date.now()+550;this.emit('settling','client-state-changed')
+    // A panel/exit check begun before a connection event is no longer evidence.
+    // Re-inspect after settling. Keep a click that has not been issued yet;
+    // never issue a second click for the same selection.
+    if(!byCode.has(this.target)||this.phase==='settling')return
+    const click=this.pendingClick
+    this.reset();this.pendingClick=click;this.due=Date.now()+550;this.emit('settling','client-state-changed')
   }
   async start(canClick){
     if(this.busy||!byCode.has(this.target))return
     this.busy=true
     const ticket=this.id,code=this.target
-    const valid=()=>ticket===this.id&&this.target===code&&Date.now()-this.last<this.lifetime
-    this.pendingClick=false
+    const valid=()=>ticket===this.id&&this.target===code&&this.fresh()
     const fail=reason=>{
       if(ticket!==this.id)return
       if(this.retry<3){this.nextRetry=Date.now()+[5000,14000,43000][this.retry];this.retry++}
@@ -61,8 +65,12 @@ class Selection {
     try{
       this.emit(canClick?'switching':'checking')
       if(!(await this.io.stillSelected(code))||!valid())return fail('selection-changed')
-      if(canClick&&this.io.closePrevious)await this.io.closePrevious()
+      if(canClick&&this.io.closePrevious){
+        await this.io.closePrevious()
+        if(!valid()||!(await this.io.stillSelected(code)))return fail('selection-changed')
+      }
       if(!valid())return fail('not-current')
+      this.pendingClick=false
       const p=await this.io.panel(code,canClick)
       if(!valid())return fail('not-current')
       this.method=p.method||''

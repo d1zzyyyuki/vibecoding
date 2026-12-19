@@ -10,14 +10,13 @@ const exe=path.join(process.env['ProgramFiles(x86)'],'Microsoft','Edge','Applica
 const json=p=>JSON.parse(fs.readFileSync(p,'utf8'))
 const results=[]
 async function probe(name,control){
-  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'poless-rtc-'))
   const seed=crypto.randomBytes(16).toString('hex')
   const policy=json(path.join(real,name,'Preferences'))
   const global=json(path.join(real,'Local State'))
   const key=control?'control':name
   const dnsMode=global.dns_over_https.mode,rtc=policy.webrtc.ip_handling_policy
   const proxy=policy.proxy
-  assert.equal(proxy.server,'http://127.0.0.1:17897')
+  assert.deepEqual(proxy,{mode:'fixed_servers',server:'http://127.0.0.1:17895',bypass_list:'localhost;127.0.0.1;[::1]'})
   assert.equal(rtc,'disable_non_proxied_udp')
   assert.equal(dnsMode,'off')
   const counts={ipv4:0,ipv6:0}
@@ -54,6 +53,7 @@ async function probe(name,control){
       await fetch(location.pathname+'?'+new URLSearchParams(result),{method:'POST'})
     })+')('+JSON.stringify(['stun:127.0.0.1:'+list[0].address().port,'stun:[::1]:'+list[1].address().port])+')</script>')
   })
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'poless-rtc-'))
   try{
     for(const [family,local,trace] of [['udp4','127.0.0.1','ipv4'],['udp6','::1','ipv6']]){
       const s=dgram.createSocket(family)
@@ -79,7 +79,7 @@ async function probe(name,control){
     assert.ok(report)
     const flags=[...new Set([data.polledData].flat().map(p=>p?.quicInfo?.quic_enabled).filter(v=>typeof v==='boolean'))]
     const entry={profile:key,isolated:true,loopbackOnly:true,policy:control?'default':rtc,
-      proxyApplied:params.some(p=>String(p.new_config?.single_proxy||'').includes('127.0.0.1:17897')),
+      proxyApplied:params.some(p=>String(p.new_config?.single_proxy||'').includes('127.0.0.1:17895')),
       dnsModes:[...new Set(params.map(p=>p.secure_dns_mode).filter(m=>m!==undefined))],
       quic:flags.length===1?flags[0]:null,rtc:report,stunPackets:counts}
     results.push(entry);console.log(JSON.stringify(entry))
@@ -92,11 +92,12 @@ async function probe(name,control){
 }
 ;(async()=>{
   await probe('Default',true)
-  for(const name of ['Default','Profile 1'])await probe(name,false)
+  await probe('Default',false)
+  if(fs.existsSync(path.join(real,'Profile 1')))await probe('Profile 1',false)
   const control=results[0]
   const pass=!!(control.rtc.udp&&control.stunPackets.ipv4&&control.stunPackets.ipv6)&&results.slice(1).every(x=>
     x.rtc.done===1&&!x.rtc.errors&&!x.rtc.udp&&!x.rtc.numeric&&!x.stunPackets.ipv4&&!x.stunPackets.ipv6&&
     x.proxyApplied&&x.quic===false&&x.dnsModes.length===1&&x.dnsModes[0]===0)
-  fs.writeFileSync(path.join(__dirname,'..','audit','edge-dualstack.json'),JSON.stringify({checkedAt:new Date().toISOString(),pass,results},null,2)+'\n')
+  console.log(JSON.stringify({checkedAt:new Date().toISOString(),pass,protectedProfiles:results.length-1}))
   assert.ok(pass)
 })().catch(e=>{console.error(e.name,e.code||'error',e.stack.split('\n').filter(l=>l.includes('test-edge-dualstack.cjs')).map(l=>l.replace(/.*cjs:/,'line ')));process.exitCode=1})

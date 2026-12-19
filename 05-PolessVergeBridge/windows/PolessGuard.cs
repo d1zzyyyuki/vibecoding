@@ -15,7 +15,7 @@ using System.Reflection;
 [assembly:AssemblyTitle("Clash AI Guard for PolessVPN")]
 [assembly:AssemblyProduct("Clash AI Guard for PolessVPN")]
 [assembly:AssemblyDescription("Local Mihomo profile selection and one-time Edge configuration")]
-[assembly:AssemblyVersion("1.0.0.0")]
+[assembly:AssemblyVersion("1.1.0.0")]
 
 internal static class PolessGuard {
     static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
@@ -26,6 +26,7 @@ internal static class PolessGuard {
     const string CoreSha256 = "AE3AC5FFB692123E0AB06A0A2620A73381D945A5222ED9C3A843038E0C203DB0";
     static Process child;
     static int configuredPort=-1, lastOwner=-1;
+    static int mixed=BridgePorts.DefaultMixed;
     static string lastStatus="";
     static DateTime nextEdgeAttempt=DateTime.MinValue;
     static EventWaitHandle quit;
@@ -91,7 +92,7 @@ internal static class PolessGuard {
                 if(p.SessionId!=0)continue;
                 List<int> udp=Listeners(p.Id,true);
                 foreach(int port in Listeners(p.Id,false)){
-                    if(!udp.Contains(port)||port==17897||port==1053)continue;
+                    if(!udp.Contains(port)||!BridgePorts.CanBeUpstream(port))continue;
                     if((p.Id!=lastOwner || port!=configuredPort) && !NegotiatesSocks(port))continue;
                     if(found!=0)throw new IOException("More than one Poless SOCKS listener");
                     found=port;owner=p.Id;
@@ -131,7 +132,7 @@ internal static class PolessGuard {
         if(action!="apply")throw new IOException("Unexpected Edge configuration action");
         ProcessStartInfo psi=new ProcessStartInfo(node,"\""+F("edge-settings.cjs")+"\" apply");
         psi.WorkingDirectory=Root;psi.UseShellExecute=false;psi.CreateNoWindow=true;
-        psi.RedirectStandardError=true;psi.RedirectStandardOutput=true;
+        psi.EnvironmentVariables.Remove("NODE_OPTIONS");psi.EnvironmentVariables.Remove("NODE_PATH");
         using(Process op=Process.Start(psi)){
             if(!op.WaitForExit(20000)){op.Kill();throw new IOException("Edge configuration timed out");}
             if(op.ExitCode!=0){
@@ -140,7 +141,7 @@ internal static class PolessGuard {
             }
         }
         File.Delete(pending);
-        WriteFile(F("edge-status.txt"),"Applied and verified for Default and Profile 1 at "+DateTime.Now.ToString("s"));
+        WriteFile(F("edge-status.txt"),"Applied and verified for managed Edge profiles at "+DateTime.Now.ToString("s"));
     }
 
     static void ValidateCore(){
@@ -149,26 +150,25 @@ internal static class PolessGuard {
         }
     }
     static void StartProfile(int port,int pid){
-        string profile=Path.Combine(Data,"safe-direct.yaml");
-        if(port!=0){
-            string source=File.ReadAllText(Path.Combine(Data,"combined.tmpl.yaml"),Utf8);
-            if(!source.Contains("port: __POLESS_PORT__"))throw new IOException("Invalid proxy template");
-            profile=Path.Combine(Data,"combined.yaml");
-            WriteFile(profile,source.Replace("__POLESS_PORT__",port.ToString()));
-        }
+        string cfg=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),@"io.github.clash-verge-rev.clash-verge-rev\config.yaml");
+        mixed=BridgePorts.ReadMixed(File.ReadAllText(cfg));
+        string profile=Path.Combine(Data,port==0?"safe-runtime.yaml":"combined.yaml");
+        string source=File.ReadAllText(Path.Combine(Data,port==0?"safe-direct.yaml":"combined.tmpl.yaml"),Utf8);
+        source=BridgePorts.RenderGuard(source,mixed,port);
         ValidateCore();
         StopChild();
+        WriteFile(profile,source);
         var psi=new ProcessStartInfo(Core,"-d \""+Data+"\" -f \""+profile+"\"");
         psi.WorkingDirectory=Data;psi.UseShellExecute=false;psi.CreateNoWindow=true;
         child=Process.Start(psi);configuredPort=port;lastOwner=pid;
         Status("Starting Mihomo");
         if(quit.WaitOne(3200))return;
-        if(child.HasExited||!Listeners(child.Id,false).Contains(17897)){
+        if(child.HasExited||!Listeners(child.Id,false).Contains(mixed)||!Listeners(child.Id,false).Contains(BridgePorts.Edge)){
             StopChild();
-            throw new IOException("Mihomo could not bind 127.0.0.1:17897");
+            throw new IOException("Mihomo could not bind both local ports");
         }
         Status("Profile: "+(port==0?"Safe Direct (AI blocked)":"Combined / PolessVPN SOCKS5 127.0.0.1:"+port)
-            +"\r\nHTTP: 127.0.0.1:17897\r\nMihomo PID: "+child.Id);
+            +"\r\nWindows: 127.0.0.1:"+mixed+"\r\nEdge: 127.0.0.1:17895\r\nMihomo PID: "+child.Id);
     }
 
     static int Main(string[] args){

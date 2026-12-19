@@ -10,11 +10,15 @@
 !/tools/Build.ps1
 !/tests/
 !/tests/regions.test.cjs
+!/tests/bridge-cases.cjs
+!/tests/edge-cases.cjs
+!/tests/Test-Windows.ps1
 !/examples/
 !/examples/blocked.example.yaml
 !/regions/
 !/regions/catalog.json
 !/regions/bridge.cjs
+!/regions/controller.cjs
 !/regions/gate.cjs
 !/regions/relay.cjs
 !/regions/regions.cjs
@@ -25,6 +29,9 @@
 !/regions/RegionHost.cs
 !/regions/StartRegions.ps1
 !/windows/
+!/windows/BridgePorts.cs
+!/windows/Follow.cjs
+!/windows/Test-Bridge.ps1
 !/windows/PolessGuard.cs
 !/windows/PolessSubscription.cs
 !/windows/PolessVerge.cs

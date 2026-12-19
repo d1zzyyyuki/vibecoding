@@ -17,8 +17,8 @@ using System.Reflection;
 [assembly:AssemblyVersion("2.0.0.0")]
 
 internal static class PolessSubscription {
-    const int Port = 17898;
-    const int RelayPort = 17899;
+    const int Port = BridgePorts.Subscription;
+    const int RelayPort = BridgePorts.Relay;
     static readonly SemaphoreSlim Connections = new SemaphoreSlim(768,768);
     const string Address = "127.0.0.1:17898";
     static readonly string Scope = @"Local\PolessClashSubscription_" + WindowsIdentity.GetCurrent().User.Value;
@@ -87,7 +87,7 @@ internal static class PolessSubscription {
                 if(p.SessionId!=0)continue;
                 List<int> udp=Listeners(p.Id,true);
                 foreach(int port in Listeners(p.Id,false)){
-                    if(!udp.Contains(port)||port==17897||port==1053||port==Port||port==RelayPort)continue;
+                    if(!udp.Contains(port)||!BridgePorts.CanBeUpstream(port))continue;
                     if(!NegotiatesSocks(port))continue;
                     if(found!=0)throw new IOException("More than one Poless SOCKS listener");
                     found=port;owner=p.Id;

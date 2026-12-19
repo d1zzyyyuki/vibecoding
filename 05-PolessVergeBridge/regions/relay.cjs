@@ -13,7 +13,8 @@ function chunk(socket,n) {
     function ready(){
       if(socket.destroyed||socket.readableEnded)return end()
       const part=socket.read(n)
-      if(part){clean();resolve(part)}
+      if(part&&part.length===n){clean();resolve(part)}
+      else if(part)return end()
       else socket.once('readable',ready)
     }
     socket.once('close',end).once('error',end).once('end',end)
@@ -31,14 +32,15 @@ function dial(socket,port){
 }
 function createRelay(gate,opts={}){
   const pairs=new Set()
-  function invalidate(){for(const p of pairs)if(p.confirmed)p.kill()}
+  // This also closes handshakes which began under an earlier choice.
+  function invalidate(){for(const p of pairs)p.kill()}
   const srv=net.createServer({allowHalfOpen:true,pauseOnConnect:true},client=>{
     if(opts.trace)opts.trace('new socket',client.remoteAddress==='127.0.0.1',pairs.size)
     if(client.remoteAddress!=='127.0.0.1'||pairs.size>=680)return client.destroy()
     const remote=new net.Socket({allowHalfOpen:true})
     const deadline=setTimeout(kill,11500)
     let grace
-    const pair={kill,confirmed:false}
+    const pair={kill}
     pairs.add(pair)
     function kill(){
       pairs.delete(pair);clearTimeout(deadline);clearTimeout(grace)
@@ -72,7 +74,6 @@ function createRelay(gate,opts={}){
       }
       if(client.destroyed)return
       if(!gate.allows(code)){client.end(Buffer.from([1,1]));return}
-      pair.confirmed=true
       if(opts.trace)opts.trace('approved')
       const generation=gate.epoch()
       await dial(remote,opts.upstreamPort||upstream)

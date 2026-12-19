@@ -118,3 +118,69 @@ test('a late egress result cannot reopen an obsolete selection',async()=>{
   await t.choose('JP')
   assert.equal(t.gate.allows('JP'),true);assert.equal(t.gate.allows('SG'),false)
 })
+test('a polling gap or clock rollback requires fresh verification, even for the same selection',async t=>{
+  let now=10000
+  t.mock.method(Date,'now',()=>now)
+  const f=fixture()
+  await f.choose('JP')
+  assert.ok(f.gate.allows('JP'))
+  const old=f.gate.epoch()
+  now+=5000
+  assert.equal(f.gate.allows('JP'),false)
+  f.observe('JP')
+  assert.equal(f.gate.allows('JP'),false)
+  assert.ok(f.gate.epoch()>old)
+  await f.choose('JP')
+  assert.ok(f.gate.allows('JP'))
+  now-=100
+  assert.equal(f.gate.allows('JP'),false)
+  f.observe('SG');f.observe('SG');await yieldTick()
+  assert.deepEqual(f.actions,[])
+})
+test('closing previous connections cannot authorize a superseded click',async()=>{
+  const f=fixture()
+  await f.choose('FOLLOW')
+  let valid=true
+  f.io.stillSelected=async()=>valid
+  f.io.closePrevious=async()=>{valid=false}
+  await f.choose('SG')
+  assert.deepEqual(f.actions,[])
+  assert.equal(f.gate.allows('SG'),false)
+})
+test('a client change during an exit check invalidates the in-flight result',async()=>{
+  const f=fixture()
+  let resolve
+  f.io.locate=()=>new Promise(r=>{resolve=r})
+  f.observe('JP');f.observe('JP');await yieldTick()
+  assert.equal(f.last.phase,'verifying')
+  f.gate.clientChange()
+  resolve('JP');await yieldTick()
+  assert.equal(f.gate.allows('JP'),false)
+  assert.equal(f.last.phase,'settling')
+  assert.deepEqual(f.actions,[])
+})
+test('a client change before the click keeps the pending manual selection',async t=>{
+  let now=10000
+  t.mock.method(Date,'now',()=>now)
+  const f=fixture()
+  await f.choose('FOLLOW')
+  let release,calls=0
+  f.io.closePrevious=()=>{calls++;return calls===1?new Promise(r=>{release=r}):Promise.resolve()}
+  f.observe('SG');f.observe('SG');await yieldTick()
+  assert.equal(f.last.phase,'switching')
+  f.gate.clientChange()
+  assert.equal(f.last.phase,'settling')
+  release()
+  for(let i=0;i<50&&f.gate.busy;i++)await new Promise(r=>setTimeout(r,1))
+  assert.equal(f.gate.busy,false)
+  assert.equal(f.gate.pendingClick,true)
+  now+=600
+  await f.choose('SG')
+  assert.equal(f.last.phase,'ready')
+  assert.equal(f.gate.allows('SG'),true)
+  assert.deepEqual(f.actions,['SG'])
+})
+
+// Keep the existing repository CI entry point.
+require('./bridge-cases.cjs')
+require('./edge-cases.cjs')
