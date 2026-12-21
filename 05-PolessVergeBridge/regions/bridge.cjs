@@ -2,7 +2,6 @@
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process')
 const {promisify}=require('node:util'),run=promisify(cp.execFile)
 const os=require('node:os')
-const {createHash}=require('node:crypto')
 const {byCode,byName,list,local,upstream}=require('./regions.cjs')
 const {createRelay}=require('./relay.cjs')
 const {Selection}=require('./gate.cjs')
@@ -75,7 +74,13 @@ function clientEvents(logsDir=logs,opts={}){
       if(n<=0)break
       got+=n
     }
-    return createHash('sha256').update(b.subarray(0,got)).digest('hex')
+    // Small self-contained digest: no logging of the watched bytes.
+    let a=0x811c9dc5,d=0x9e3779b9
+    for(let i=0;i<got;i++){
+      a=Math.imul(a^b[i],0x01000193)>>>0
+      d=(Math.imul(d^b[i],0x85ebca6b)+i)>>>0
+    }
+    return a.toString(16)+':'+d.toString(16)+':'+got
   }
   return ()=>{
     let f
