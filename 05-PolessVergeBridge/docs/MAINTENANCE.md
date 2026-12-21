@@ -57,9 +57,12 @@ node tools/prepare-profiles.cjs ..\ai-guard-templates ..\local-profiles
 ```powershell
 powershell.exe -NoProfile -File windows\Shortcuts.ps1
 powershell.exe -NoProfile -File windows\Check.ps1
+node windows\Follow.cjs --check
 node windows/edge-settings.cjs check
 node windows/test-edge-dualstack.cjs --run
 ```
+
+`Follow.cjs` 默认只读；要切回跟随并刷新本机提供器必须显式使用 `--apply`。旧的无参数 `Follow.cmd` 会变成只读检查并提示迁移，不会再自动改选择。
 
 快捷方式脚本默认只检查。显式传入 `-CreateMissing` 后，现有用户目录必须通过预检，才会补建缺失的入口。它不会覆盖其他目标或修改 Windows 已禁用的启动项。双栈检查只复制网络字段到临时 Edge 资料，测试网页和 STUN 接收端都在本机。能力不足、对照组没有数据包或检测未完成时不能判定为通过。
 

@@ -9,7 +9,7 @@ const {makeRefresh,checkedSelection,clientEvents}=require('../regions/bridge.cjs
 const {list}=require('../regions/regions.cjs')
 const {Selection}=require('../regions/gate.cjs')
 const {validate,localSource,localProvider,endpoint,permitted}=require('../regions/verge-api.cjs')
-const {follow}=require('../windows/Follow.cjs')
+const {follow,main}=require('../windows/Follow.cjs')
 const {templates,prepare}=require('../tools/prepare-profiles.cjs')
 const {protectedTable,protectedDns}=require('../windows/verify-verge.cjs')
 const local='http://127.0.0.1:17898/'
@@ -193,6 +193,46 @@ test('manual follow checks the provider before changing anything and rechecks se
     if(route==='/proxies/Poless'&&++reads>1)return group(list[2].name)
     return y.ask(route,method)
   }),'changed')
+  assert.deepEqual(y.calls,[])
+})
+test('Follow CLI is read-only by default and rejects unknown arguments without writing',async()=>{
+  const lines=[]
+  const io={log:s=>lines.push(s),err:s=>lines.push(s)}
+  for(const args of [[],['--check']]){
+    const x=fixture(list[1].name)
+    assert.equal(await main(args,x.ask,io.log,io.err),2)
+    assert.deepEqual(x.calls,[])
+    assert.match(lines.at(-1),/只读|未修改/)
+  }
+  assert.equal(lines.some(s=>/--apply/.test(s)),true)
+  for(const args of [['--typo'],['--check','--apply']]){
+    const x=fixture(list[1].name)
+    assert.equal(await main(args,x.ask,io.log,io.err),1)
+    assert.deepEqual(x.calls,[])
+  }
+  const help=fixture(list[1].name)
+  assert.equal(await main(['--help'],help.ask,io.log,io.err),0)
+  assert.deepEqual(help.calls,[])
+})
+test('Follow --apply is the only mode that switches to follow and refreshes the provider',async()=>{
+  const x=fixture(list[1].name)
+  assert.equal(await main(['--apply'],x.ask,()=>{},()=>{}),0)
+  assert.deepEqual(x.calls,[['/proxies/Poless','PUT'],[route,'PUT']])
+  const y=fixture('PolessVPN')
+  assert.equal(await main(['--check'],y.ask,()=>{},()=>{}),0)
+  assert.deepEqual(y.calls,[])
+})
+test('Follow check and apply never override AI REJECT or a concurrent selection change',async()=>{
+  const blocked=fixture(list[0].name,'REJECT')
+  assert.equal(await main(['--check'],blocked.ask,()=>{},()=>{}),2)
+  assert.equal(await main(['--apply'],blocked.ask,()=>{},()=>{}),2)
+  assert.deepEqual(blocked.calls,[])
+  const y=fixture(list[1].name)
+  let reads=0
+  assert.equal(await main(['--apply'],(route2,method)=>{
+    if(route2==='/proxies/Poless'&&++reads>1)return group(list[2].name)
+    return y.ask(route2,method)
+  },()=>{},()=>{}),2)
   assert.deepEqual(y.calls,[])
 })
 test('stale, resumed or changing sessions require new approval with no automatic click',async()=>{
