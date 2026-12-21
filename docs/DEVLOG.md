@@ -2,6 +2,15 @@
 
 这是一个个人作品集仓库，记录的是实际做过、实际验证过的取舍，而不是补写的完美过程。
 
+## 2026-12-22 · 交接查收与环境复核
+
+- 查收 `D:\Deepseek\vibecoding` 的 handoff1 / handoff2；两份 `SHA256SUMS` 校验 315/315、155/155 通过，`handoff1.zip` 的 SHA256 与归档索引一致。工作仓库为 `main@6eda66d`，与 `origin/main` 一致，工作树干净。
+- 复核工具链：Windows 11 build 26300、PowerShell 5.1.26100.10248、Git 2.56.1、Node 24.21.0、Python 3.12.14（`D:\dsh\work\arc-venv`）、.NET SDK 8.0.428、.NET Framework csc 14.8、Edge 159.0.4402.72。
+- 01–05 共 156 项本地检查通过（47 + 38 + 18 + 46 + 7）；02 的 `tools\build.ps1` 完整构建通过且两次同哈希，`--selftest` 7/7；05 五个组件编译通过。本机无 NVIDIA 显卡，CUDA 只用 mock 驱动与 PTX 资源验证。
+- 修复：`%TEMP%` 中 4 个 12-20/21 遗留的 `dsh-cleanup-*.ps1` 让 04 的「CMD 启动器未留下临时脚本」失败；清掉后 46 项全过（与 12-15 同类问题）。把归档里的 01 exe、03 CRX 复制回被忽略的本地产物目录。
+- 归档：286 个跟踪文件与 `6eda66d` 一致；补回 `99-Handoff/handoff_vibecoding_20261210-1924.zip`，新增 `99-Handoff/ENVIRONMENT-CHECK-20261222.md` 并更新索引。索引里提到的 12-15 / 12-19 两份检查记录不在本机，要点保留在 DEVLOG。
+- 待处理：PR `#2`（`fix/poless-verge-proxy-recovery` @ `96d27f2`）仍为 open，CI 五 job 成功、mergeable；未合并，main 与 tag / Release 未动。
+
 ## 2026-12-19 · 环境复核
 
 - 复核交接包 SHA256SUMS（315/315、155/155）与本地工具链；01–05 共 156 项本地检查通过（47 + 38 + 18 + 46 + 7）。

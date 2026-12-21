@@ -1,6 +1,6 @@
 # 工具链与环境
 
-最后核对：2026-12-19，本机 Windows。
+最后核对：2026-12-22，本机 Windows。
 
 ## 基础环境
 
@@ -13,7 +13,7 @@
 | Python | 3.12.14，`D:\dsh\work\arc-venv\Scripts\python.exe` | 01 测试与构建 |
 | .NET SDK | 8.0.428，`D:\dsh\work\dotnet\dotnet.exe` | 02 构建 |
 | .NET Framework x64 csc | `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` | 05 编译检查 |
-| Microsoft Edge | 159.0.4402.55 | 03 CRX 打包与无头测试 |
+| Microsoft Edge | 159.0.4402.72 | 03 CRX 打包与无头测试 |
 
 ## 仓库与工作目录
 
