@@ -6,10 +6,16 @@ class Selection {
     this.io=io;this.id=0;this.target='';this.phase='idle';this.panel='';this.geo=''
     this.last=0;this.due=0;this.pendingClick=false
     this.busy=false;this.lifetime=io.lifetime||3500;this.nextRetry=0;this.retry=0
+    // `last` is the last selector observation; `confirmed` is the last time the
+    // actual egress matched. Polling the same selector must not renew an old
+    // egress confirmation forever.
+    this.confirmed=0;this.confirmEvery=io.confirmEvery||60000
   }
   epoch(){return this.id}
-  allows(code){return byCode.has(code)&&this.phase==='ready'&&this.target===code&&this.geo===code&&this.panel===code&&
-    Date.now()>=this.last&&Date.now()-this.last<this.lifetime}
+  time(){return (this.io.now||Date.now)()}
+  allows(code){const now=this.time();return byCode.has(code)&&this.phase==='ready'&&this.target===code&&
+    this.geo===code&&this.panel===code&&now>=this.last&&now-this.last<this.lifetime&&
+    now>=this.confirmed&&now-this.confirmed<this.confirmEvery}
   pending(code){return code===this.target&&['settling','switching','verifying','checking'].includes(this.phase)}
   blocked(code){return code===this.target&&this.phase==='blocked'}
   emit(phase,reason=''){
@@ -17,11 +23,11 @@ class Selection {
     this.io.publish({selected:this.target||null,phase,reason,client:this.panel||null,exit:this.geo||null,method:this.method||null})
   }
   reset(){
-    this.id++;this.panel='';this.geo='';this.method='';this.pendingClick=false;this.nextRetry=0;this.retry=0
+    this.id++;this.panel='';this.geo='';this.method='';this.pendingClick=false;this.nextRetry=0;this.retry=0;this.confirmed=0
     this.io.invalidate()
   }
   observe(code){
-    const now=Date.now()
+    const now=this.time()
     const continuous=!!(this.target&&now>=this.last&&now-this.last<this.lifetime)
     // A timer gap (including laptop resume) must not renew old approval.
     if(this.target&&!continuous)this.lost()
@@ -30,6 +36,9 @@ class Selection {
     if(this.target===code){
       if(this.phase==='blocked'&&this.nextRetry&&now>=this.nextRetry){
         this.nextRetry=0;this.start(this.pendingClick)
+      }
+      if(this.phase==='ready'&&now-this.confirmed>=this.confirmEvery){
+        this.reset();this.due=now;this.emit('settling','verification-expired')
       }
       if(this.phase==='settling'&&now>=this.due&&!this.busy)this.start(this.pendingClick)
       return
@@ -51,16 +60,16 @@ class Selection {
     // pending click until the panel call consumes it; after that a retry only
     // inspects and never clicks twice.
     const pending=this.pendingClick
-    this.reset();this.pendingClick=pending;this.due=Date.now()+550;this.emit('settling','client-state-changed')
+    this.reset();this.pendingClick=pending;this.due=this.time()+550;this.emit('settling','client-state-changed')
   }
   async start(canClick){
     if(this.busy||!byCode.has(this.target))return
     this.busy=true
     const ticket=this.id,code=this.target
-    const valid=()=>ticket===this.id&&this.target===code&&Date.now()>=this.last&&Date.now()-this.last<this.lifetime
+    const valid=()=>{const now=this.time();return ticket===this.id&&this.target===code&&now>=this.last&&now-this.last<this.lifetime}
     const fail=reason=>{
       if(ticket!==this.id)return
-      if(this.retry<3){this.nextRetry=Date.now()+[5000,14000,43000][this.retry];this.retry++}
+      if(this.retry<3){this.nextRetry=this.time()+[5000,14000,43000][this.retry];this.retry++}
       this.emit('blocked',reason)
     }
     try{
@@ -86,6 +95,7 @@ class Selection {
       if(this.geo!==code)return fail(this.geo?'egress-mismatch':'egress-unavailable')
       if(!(await this.io.stillSelected(code))||!valid())return fail('selection-changed')
       this.retry=0;this.nextRetry=0
+      this.confirmed=this.time()
       this.emit('ready')
     }catch{fail('adapter-unavailable')}
     finally{this.busy=false}

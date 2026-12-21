@@ -95,26 +95,83 @@ test('overlapping checks coalesce and do not act on an outdated tunnel observati
   assert.equal(await pending,false)
   assert.equal(t.writes,0)
 })
+function logPath(dir,at=new Date()){
+  const pad=x=>String(x).padStart(2,'0')
+  return path.join(dir,'app-'+at.getFullYear()+'-'+pad(at.getMonth()+1)+'-'+pad(at.getDate())+'.log')
+}
 test('client log watcher reads full increments and split lines without losing events',t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'poless-events-'))
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100}))
-  const d=new Date(),pad=x=>String(x).padStart(2,'0')
-  const file=path.join(dir,'app-'+d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'.log')
+  const file=logPath(dir)
   fs.writeFileSync(file,'startup\n')
-  const changed=clientEvents(dir)
-  assert.equal(changed(),false)
-  assert.equal(changed(),false)
+  const watch=clientEvents(dir)
+  assert.equal(watch().changed,false)
+  assert.equal(watch().changed,false)
   fs.appendFileSync(file,'core terminated\n'+'x'.repeat(20000)+'\n')
-  assert.equal(changed(),true)
-  assert.equal(changed(),false)
+  assert.equal(watch().changed,true)
+  assert.equal(watch().changed,false)
   fs.appendFileSync(file,'core term')
-  assert.equal(changed(),false)
+  assert.equal(watch().changed,false)
   fs.appendFileSync(file,'inated\n')
-  assert.equal(changed(),true)
+  assert.equal(watch().changed,true)
   fs.writeFileSync(file,'restart vpn service to apply new config\n')
-  assert.equal(changed(),true)
+  let r=watch()
+  assert.equal(r.changed,true);assert.equal(r.gap,true)
   fs.writeFileSync(file,'ordinary line\n')
-  assert.equal(changed(),false)
+  r=watch()
+  assert.equal(r.changed,false);assert.equal(r.gap,true)
+})
+test('client log watcher detects events at the start of a >1 MiB increment and drains the backlog',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'poless-events-'))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100}))
+  const file=logPath(dir)
+  fs.writeFileSync(file,'seed\n')
+  const watch=clientEvents(dir)
+  watch()
+  fs.appendFileSync(file,'core terminated\n'+'z'.repeat(1048576)+'\n')
+  let r=watch()
+  assert.equal(r.changed,true)
+  assert.equal(r.backlog,true)
+  let guard=0
+  while(r.backlog&&guard++<20)r=watch()
+  assert.equal(r.backlog,false)
+  assert.equal(r.changed,false)
+})
+test('client log watcher keeps long unterminated lines until their newline arrives',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'poless-events-'))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100}))
+  const file=logPath(dir)
+  fs.writeFileSync(file,'seed\n')
+  const watch=clientEvents(dir)
+  watch()
+  fs.appendFileSync(file,'core terminated '+'z'.repeat(20000))
+  let r=watch()
+  assert.equal(r.changed,false);assert.equal(r.gap,false)
+  fs.appendFileSync(file,'\n')
+  r=watch()
+  assert.equal(r.changed,true)
+})
+test('client log watcher reports rotation, truncation and unreadable gaps',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'poless-events-'))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100}))
+  let now=Date.parse('2026-12-22T10:00:00')
+  const fileA=logPath(dir,new Date(now))
+  fs.writeFileSync(fileA,'seed\n')
+  const watch=clientEvents(dir,{now:()=>now})
+  assert.equal(watch().gap,false)
+  fs.appendFileSync(fileA,'no event here\n')
+  assert.equal(watch().gap,false)
+  now+=86400000
+  const fileB=logPath(dir,new Date(now))
+  fs.writeFileSync(fileB,'core terminated\n')
+  let r=watch()
+  assert.equal(r.gap,true);assert.equal(r.changed,true)
+  fs.writeFileSync(fileB,'tiny\n')
+  r=watch()
+  assert.equal(r.gap,true)
+  fs.unlinkSync(fileB)
+  r=watch()
+  assert.equal(r.gap,true)
 })
 test('the managed URL must belong to the actual selected record and provider',()=>{
   for(const eol of ['\r\n','\n']){
@@ -300,6 +357,49 @@ test('a client event during the panel call never clicks a second time',async()=>
   gate.due=0;gate.observe('SG');await tick()
   assert.equal(gate.allows('SG'),true)
   assert.equal(clicks,1)
+})
+test('unchanged selector polling cannot extend an old egress confirmation',async()=>{
+  let now=1_000_000,geo='JP',checks=0
+  const gate=new Selection({debounce:0,retryDelay:0,lifetime:5000,confirmEvery:5000,now:()=>now,
+    publish(){},invalidate(){},stillSelected:async()=>true,
+    panel:async()=>({current:'JP'}),locate:async()=>{checks++;return geo}})
+  gate.observe('JP');gate.observe('JP');await tick()
+  assert.equal(gate.allows('JP'),true)
+  const initial=checks
+  geo='SG'
+  for(let i=0;i<40;i++){
+    now+=1000;gate.observe('JP')
+    await new Promise(r=>setTimeout(r,20))
+  }
+  assert.equal(gate.allows('JP'),false)
+  assert.equal(gate.phase,'blocked')
+  assert.ok(checks>initial)
+  assert.ok(gate.last>gate.confirmed)
+})
+test('a client-change notification withdraws approval and re-verifies without clicking',async()=>{
+  let now=2_000_000,geo='JP',clicks=0
+  const gate=new Selection({debounce:0,retryDelay:0,lifetime:5000,confirmEvery:5000,now:()=>now,
+    publish(){},invalidate(){},stillSelected:async()=>true,
+    panel:async(code,click)=>{if(click)clicks++;return {current:'JP'}},
+    locate:async()=>geo})
+  gate.observe('JP');gate.observe('JP');await tick()
+  assert.equal(gate.allows('JP'),true)
+  geo='SG';now+=1000;gate.clientChange()
+  assert.equal(gate.allows('JP'),false)
+  now+=600;gate.observe('JP')
+  for(let i=0;i<100&&gate.busy;i++)await new Promise(r=>setTimeout(r,20))
+  assert.equal(gate.phase,'blocked')
+  assert.equal(clicks,0)
+})
+test('follow mode never probes egress and never approves a region',async()=>{
+  let now=3_000_000,checks=0
+  const gate=new Selection({debounce:0,lifetime:5000,confirmEvery:5000,now:()=>now,publish(){},invalidate(){},
+    stillSelected:async()=>true,panel:async()=>({current:''}),locate:async()=>{checks++;return 'JP'}})
+  gate.observe('FOLLOW');gate.observe('FOLLOW');await tick()
+  assert.equal(gate.phase,'following')
+  for(let i=0;i<60;i++){now+=1000;gate.observe('FOLLOW');await tick()}
+  assert.equal(checks,0)
+  for(const x of list)assert.equal(gate.allows(x.code),false)
 })
 test('active routing order and actual protected DNS upstreams matter',()=>{
   const r=[['GeoSite','google'],['RuleSet','ai-core'],['RuleSet','claude-core'],['RuleSet','ai-auth']].map(([type,payload])=>({type,payload,proxy:'AI'}))

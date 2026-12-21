@@ -46,40 +46,52 @@ async function locate(n){
     return r.stdout.match(/^loc=([A-Z]{2})\r?$/m)?.[1]||''
   }catch{return ''}
 }
-function clientEvents(logsDir=logs){
+function clientEvents(logsDir=logs,opts={}){
   // Do not keep IPs, node tags or log messages. Watch only connection-state changes.
-  // Read every new byte in bounded chunks and keep a partial last line, so a
-  // burst larger than 16 KiB or an event split across polls is not skipped.
+  // Read new bytes in bounded chunks, keep the exact byte offset and the whole
+  // unterminated line. A gap, rotation, truncation or backlog is reported so
+  // the caller can withdraw an old region approval and verify it again.
   const pattern=/core selected outbound changed:|core terminated|core launched pid=|disconnect requested|manual select nodeGroupKey=|restart vpn service to apply new config/
-  const cap=1048576
-  let previous='',offset=0,carry=''
+  const budget=opts.budget||262144
+  const maxCarry=opts.maxCarry||1048576
+  const clock=opts.now||Date.now
+  let previous='',offset=0,carry='',seen=false
   return ()=>{
     let f
+    const result={changed:false,gap:false,backlog:false}
     try{
-      const now=new Date(),pad=x=>String(x).padStart(2,'0')
+      const now=new Date(clock()),pad=x=>String(x).padStart(2,'0')
       const file=path.join(logsDir,'app-'+now.getFullYear()+'-'+pad(now.getMonth()+1)+'-'+pad(now.getDate())+'.log')
       const stat=fs.statSync(file)
-      if(previous!==file){previous=file;offset=0;carry=''}
-      if(stat.size<offset){offset=0;carry=''}
-      if(stat.size===offset)return false
-      const start=stat.size-offset>cap?stat.size-cap:offset
-      if(start!==offset)carry=''
-      const length=stat.size-start
-      const buf=Buffer.alloc(length)
-      f=fs.openSync(file,'r')
-      let got=0
-      while(got<length){
-        const n=fs.readSync(f,buf,got,length-got,start+got)
-        if(n<=0)break
-        got+=n
+      if(previous!==file){if(previous!=='')result.gap=true;previous=file;offset=0;carry=''}
+      if(stat.size<offset){result.gap=true;offset=0;carry=''}
+      if(stat.size>offset){
+        const take=Math.min(stat.size-offset,budget)
+        const buf=Buffer.alloc(take)
+        f=fs.openSync(file,'r')
+        let got=0
+        while(got<take){
+          const n=fs.readSync(f,buf,got,take-got,offset+got)
+          if(n<=0)break
+          got+=n
+        }
+        offset+=got
+        const text=carry+buf.toString('utf8',0,got)
+        const end=text.lastIndexOf('\n')
+        let complete=''
+        if(end>=0){complete=text.slice(0,end+1);carry=text.slice(end+1)}else carry=text
+        if(carry.length>maxCarry){carry='';result.gap=true}
+        if(complete&&pattern.test(complete))result.changed=true
+        if(offset<stat.size)result.backlog=true
       }
-      offset=start+got
-      const text=carry+buf.toString('utf8',0,got)
-      const end=text.lastIndexOf('\n')
-      if(end<0){carry=text.slice(-16384);return false}
-      carry=text.slice(end+1).slice(-16384)
-      return pattern.test(text.slice(0,end+1))
-    }catch{return false}finally{if(f!==undefined)fs.closeSync(f)}
+      seen=true
+      return result
+    }catch{
+      // Once a stream was readable, losing it is uncertainty. A missing log
+      // at startup is only "nothing observed yet".
+      result.gap=seen
+      return result
+    }finally{if(f!==undefined)fs.closeSync(f)}
   }
 }
 function publish(info){
@@ -139,16 +151,25 @@ function manager(){
   function end(){
     gate.lost();relay.close();process.exit(0)
   }
-  let lastSuccess=Date.now(), hadTunnel
+  let lastSuccess=Date.now(), hadTunnel, wasUncertain=false, uncertainAt=0
   async function tick(){
     try{
       const up=tunnelUp()
-      const changed=update()||(hadTunnel!==undefined&&up!==hadTunnel)
+      const ev=update()
+      const uncertain=ev.gap||ev.backlog
+      const changed=ev.changed||(hadTunnel!==undefined&&up!==hadTunnel)
       hadTunnel=up
-      if(changed)gate.clientChange()
+      // A gap, rotation, truncation or backlog withdraws the old approval.
+      // While it stays unconfirmable, re-verify at a bounded interval instead
+      // of either keeping the approval or spinning on every tick.
+      const now=Date.now()
+      if(changed||(uncertain&&(!wasUncertain||now-uncertainAt>=5000))){
+        if(uncertain){uncertainAt=now;wasUncertain=true}
+        gate.clientChange()
+      } else if(!uncertain)wasUncertain=false
       // A provider that has not initialized may also make selected() fail.
       // The refresh path has its own active-profile and URL checks.
-      void refresh(changed)
+      void refresh(changed||uncertain)
       const code=await selected()
       if(!code)gate.lost()
       else {
