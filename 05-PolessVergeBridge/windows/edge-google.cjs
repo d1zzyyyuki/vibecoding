@@ -8,7 +8,7 @@ const read=f=>JSON.parse(fs.readFileSync(f,'utf8'))
 function summary(data,dom){
   const types=new Map(Object.entries(data.constants.logEventTypes).map(([k,v])=>[v,k]))
   const e=data.events.filter(x=>x.params)
-  const dns=e.filter(x=>/^DNS_TRANSACTION(?:_|$)/.test(types.get(x.type))&&
+  const dns=e.filter(x=>/^(?:DNS_TRANSACTION(?:_|$)|HOST_RESOLVER_SYSTEM_TASK$)/.test(types.get(x.type)||'')&&
     /\bwww\.google\.com\b/i.test(JSON.stringify(x.params))).length
   const modes=[...new Set(e.map(x=>x.params.secure_dns_mode).filter(n=>n!==undefined))]
   const quic=[...new Set([data.polledData].flat().map(x=>x?.quicInfo?.quic_enabled).filter(n=>typeof n==='boolean'))]

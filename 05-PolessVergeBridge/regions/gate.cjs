@@ -29,7 +29,7 @@ class Selection {
     if(!byCode.has(code)&&code!=='FOLLOW')return this.lost()
     if(this.target===code){
       if(this.phase==='blocked'&&this.nextRetry&&now>=this.nextRetry){
-        this.nextRetry=0;this.start(false)
+        this.nextRetry=0;this.start(this.pendingClick)
       }
       if(this.phase==='settling'&&now>=this.due&&!this.busy)this.start(this.pendingClick)
       return
@@ -47,14 +47,17 @@ class Selection {
   }
   clientChange(){
     if(!byCode.has(this.target)||this.phase==='settling')return
-    this.reset();this.due=Date.now()+550;this.emit('settling','client-state-changed')
+    // A client event can arrive before the panel was asked to click. Keep the
+    // pending click until the panel call consumes it; after that a retry only
+    // inspects and never clicks twice.
+    const pending=this.pendingClick
+    this.reset();this.pendingClick=pending;this.due=Date.now()+550;this.emit('settling','client-state-changed')
   }
   async start(canClick){
     if(this.busy||!byCode.has(this.target))return
     this.busy=true
     const ticket=this.id,code=this.target
     const valid=()=>ticket===this.id&&this.target===code&&Date.now()>=this.last&&Date.now()-this.last<this.lifetime
-    this.pendingClick=false
     const fail=reason=>{
       if(ticket!==this.id)return
       if(this.retry<3){this.nextRetry=Date.now()+[5000,14000,43000][this.retry];this.retry++}
@@ -65,6 +68,7 @@ class Selection {
       if(!(await this.io.stillSelected(code))||!valid())return fail('selection-changed')
       if(canClick&&this.io.closePrevious)await this.io.closePrevious()
       if(!valid())return fail('not-current')
+      if(canClick)this.pendingClick=false
       const p=await this.io.panel(code,canClick)
       if(!valid())return fail('not-current')
       this.method=p.method||''

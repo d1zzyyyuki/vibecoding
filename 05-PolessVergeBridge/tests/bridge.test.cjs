@@ -5,7 +5,7 @@ const path=require('node:path'),os=require('node:os'),fs=require('node:fs')
 const {spawnSync}=require('node:child_process')
 const {randomBytes}=require('node:crypto')
 const {setImmediate:tick}=require('node:timers/promises')
-const {makeRefresh,checkedSelection}=require('../regions/bridge.cjs')
+const {makeRefresh,checkedSelection,clientEvents}=require('../regions/bridge.cjs')
 const {list}=require('../regions/regions.cjs')
 const {Selection}=require('../regions/gate.cjs')
 const {validate,localSource,localProvider,endpoint,permitted}=require('../regions/verge-api.cjs')
@@ -94,6 +94,27 @@ test('overlapping checks coalesce and do not act on an outdated tunnel observati
   resolve(provider('Reject'))
   assert.equal(await pending,false)
   assert.equal(t.writes,0)
+})
+test('client log watcher reads full increments and split lines without losing events',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'poless-events-'))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100}))
+  const d=new Date(),pad=x=>String(x).padStart(2,'0')
+  const file=path.join(dir,'app-'+d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'.log')
+  fs.writeFileSync(file,'startup\n')
+  const changed=clientEvents(dir)
+  assert.equal(changed(),false)
+  assert.equal(changed(),false)
+  fs.appendFileSync(file,'core terminated\n'+'x'.repeat(20000)+'\n')
+  assert.equal(changed(),true)
+  assert.equal(changed(),false)
+  fs.appendFileSync(file,'core term')
+  assert.equal(changed(),false)
+  fs.appendFileSync(file,'inated\n')
+  assert.equal(changed(),true)
+  fs.writeFileSync(file,'restart vpn service to apply new config\n')
+  assert.equal(changed(),true)
+  fs.writeFileSync(file,'ordinary line\n')
+  assert.equal(changed(),false)
 })
 test('the managed URL must belong to the actual selected record and provider',()=>{
   for(const eol of ['\r\n','\n']){
@@ -191,6 +212,54 @@ test('stale, resumed or changing sessions require new approval with no automatic
   assert.equal(gate.allows('JP'),false)
   assert.ok(invalidated>=3)
   assert.equal(calls,0)
+})
+test('a transient pre-click failure keeps the pending click for the next retry',async()=>{
+  let clicks=0,fail=true
+  const gate=new Selection({debounce:0,publish(){},invalidate(){},stillSelected:async()=>true,
+    closePrevious:async()=>{if(fail){fail=false;throw Error('transient')}},
+    panel:async(code,click)=>{if(click)clicks++;return {current:click?code:'JP'}},
+    locate:async()=>gate.target})
+  gate.observe('JP');gate.observe('JP');await tick()
+  assert.equal(gate.allows('JP'),true)
+  gate.observe('SG');gate.observe('SG');await tick()
+  assert.equal(gate.phase,'blocked')
+  assert.equal(gate.pendingClick,true)
+  gate.nextRetry=1;gate.observe('SG');await tick()
+  assert.equal(gate.allows('SG'),true)
+  assert.equal(clicks,1)
+})
+test('a client event before the panel call keeps the pending click without clicking twice',async()=>{
+  let clicks=0,release,hold=false
+  const gate=new Selection({debounce:0,publish(){},invalidate(){},stillSelected:async()=>true,
+    closePrevious:async()=>{if(hold)await new Promise(r=>{release=r})},
+    panel:async(code,click)=>{if(click){clicks++;return {current:code}}return {current:'JP'}},
+    locate:async()=>gate.target})
+  gate.observe('JP');gate.observe('JP');await tick()
+  assert.equal(gate.allows('JP'),true)
+  hold=true
+  gate.observe('SG');gate.observe('SG');await tick()
+  assert.equal(gate.phase,'switching')
+  gate.clientChange()
+  assert.equal(gate.pendingClick,true)
+  release();await tick()
+  hold=false;gate.due=0;gate.observe('SG');await tick()
+  assert.equal(gate.allows('SG'),true)
+  assert.equal(clicks,1)
+})
+test('a client event during the panel call never clicks a second time',async()=>{
+  let clicks=0,release
+  const gate=new Selection({debounce:0,publish(){},invalidate(){},stillSelected:async()=>true,
+    closePrevious:async()=>{},
+    panel:async(code,click)=>{if(click){clicks++;await new Promise(r=>{release=r})}return {current:code}},
+    locate:async()=>gate.target})
+  gate.observe('JP');gate.observe('JP');await tick()
+  assert.equal(gate.allows('JP'),true)
+  gate.observe('SG');gate.observe('SG');await tick()
+  assert.equal(clicks,1)
+  gate.clientChange();release();await tick()
+  gate.due=0;gate.observe('SG');await tick()
+  assert.equal(gate.allows('SG'),true)
+  assert.equal(clicks,1)
 })
 test('active routing order and actual protected DNS upstreams matter',()=>{
   const r=[['GeoSite','google'],['RuleSet','ai-core'],['RuleSet','claude-core'],['RuleSet','ai-auth']].map(([type,payload])=>({type,payload,proxy:'AI'}))

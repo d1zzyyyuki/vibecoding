@@ -129,6 +129,9 @@ test('Google browser check distinguishes a working search page from an error or 
   assert.equal(summary(data,good+'<div id="main-frame-error">').page,false)
   data.events.push({type:2,params:{hostname:'www.google.com'}})
   assert.ok(summary(data,good).googleDnsTransactions>0)
+  data.events[data.events.length-1]={type:3,params:{hostname:'www.google.com'}}
+  data.constants.logEventTypes.HOST_RESOLVER_SYSTEM_TASK=3
+  assert.ok(summary(data,good).googleDnsTransactions>0)
   data.events.shift()
   assert.equal(summary(data,good).tunnel,false)
 })

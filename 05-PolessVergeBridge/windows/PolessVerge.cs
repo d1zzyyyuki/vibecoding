@@ -194,17 +194,21 @@ internal static class PolessVerge {
             if(!old.WaitForExit(6500))throw new IOException("Guard not stopped");
         }
     }
+    static void StopGuardQuietly(){
+        try{if(Running(Guard))StopGuard();}
+        catch(Exception ex){Info("Guard handover / "+ex.Message);}
+    }
     static void Fallback(bool standby){
         // The GUI can exit several seconds before its sidecar releases the ports.
         // A single 400 ms check used to abandon the Edge endpoint until next login.
-        if(Running(Client)){Info("Verge is still running.");return;}
+        if(Running(Client)){StopGuardQuietly();Info("Verge is still running.");return;}
         if(!Correct(Guard,BridgePins.Guard))throw new IOException("Guard changed");
         if(!standby&&!Running(Core)&&OwnNetwork())StopGuard();
         Exception last=null;
         DateTime retry=DateTime.MinValue;
         var handover=Stopwatch.StartNew();
         while(handover.ElapsedMilliseconds<40000){
-            if(Running(Client)){Info("Verge relaunched during handover.");return;}
+            if(Running(Client)){StopGuardQuietly();Info("Verge relaunched during handover.");return;}
             if(!Running(Core)){
                 try {
                     if(Ready(BackupCore)){
@@ -273,6 +277,9 @@ internal static class PolessVerge {
         return File.Exists(Path.Combine(Here,@"Regions\enabled"))&&File.Exists(ext)&&Correct(ext,ExtHash);
     }
     static void Supervise(Process app,bool requestWindow){
+        // A leftover PolessGuard owns 17895/mixed in standby. Verge cannot
+        // become ready while it holds them, so stop it before supervising.
+        StopGuardQuietly();
         bool enabled=RegionConfigured();
         DateTime retry=DateTime.MinValue,subRetry=DateTime.MinValue;string previous=null;
         int claimed=0;

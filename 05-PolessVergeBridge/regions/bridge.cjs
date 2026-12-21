@@ -46,25 +46,39 @@ async function locate(n){
     return r.stdout.match(/^loc=([A-Z]{2})\r?$/m)?.[1]||''
   }catch{return ''}
 }
-function clientEvents(){
+function clientEvents(logsDir=logs){
   // Do not keep IPs, node tags or log messages. Watch only connection-state changes.
-  let previous='',size=-1,stamp=0
+  // Read every new byte in bounded chunks and keep a partial last line, so a
+  // burst larger than 16 KiB or an event split across polls is not skipped.
+  const pattern=/core selected outbound changed:|core terminated|core launched pid=|disconnect requested|manual select nodeGroupKey=|restart vpn service to apply new config/
+  const cap=1048576
+  let previous='',offset=0,carry=''
   return ()=>{
-    const now=new Date(),pad=x=>String(x).padStart(2,'0')
-    const file=path.join(logs,'app-'+now.getFullYear()+'-'+pad(now.getMonth()+1)+'-'+pad(now.getDate())+'.log')
     let f
     try{
+      const now=new Date(),pad=x=>String(x).padStart(2,'0')
+      const file=path.join(logsDir,'app-'+now.getFullYear()+'-'+pad(now.getMonth()+1)+'-'+pad(now.getDate())+'.log')
       const stat=fs.statSync(file)
-      if(previous===file&&stat.size===size&&stamp===stat.mtimeMs)return false
-      const start=previous===file&&size>=0&&stat.size>=size?size:stat.size
-      previous=file;size=stat.size;stamp=stat.mtimeMs
-      const length=Math.min(16384,size-start)
-      if(length<=0)return false
-      f=fs.openSync(file,'r')
+      if(previous!==file){previous=file;offset=0;carry=''}
+      if(stat.size<offset){offset=0;carry=''}
+      if(stat.size===offset)return false
+      const start=stat.size-offset>cap?stat.size-cap:offset
+      if(start!==offset)carry=''
+      const length=stat.size-start
       const buf=Buffer.alloc(length)
-      fs.readSync(f,buf,0,length,size-length)
-      const changed=/core selected outbound changed:|core terminated|core launched pid=|disconnect requested|manual select nodeGroupKey=|restart vpn service to apply new config/.test(buf.toString('utf8'))
-      buf.fill(0);return changed
+      f=fs.openSync(file,'r')
+      let got=0
+      while(got<length){
+        const n=fs.readSync(f,buf,got,length-got,start+got)
+        if(n<=0)break
+        got+=n
+      }
+      offset=start+got
+      const text=carry+buf.toString('utf8',0,got)
+      const end=text.lastIndexOf('\n')
+      if(end<0){carry=text.slice(-16384);return false}
+      carry=text.slice(end+1).slice(-16384)
+      return pattern.test(text.slice(0,end+1))
     }catch{return false}finally{if(f!==undefined)fs.closeSync(f)}
   }
 }
