@@ -3,7 +3,7 @@ using System;
 // Pure post-GUI handover orchestration. Process, port and proxy access is
 // supplied by the launcher, so the state machine is testable with fakes and a
 // fake clock. 0 is only returned when the standby takeover really completed.
-internal enum HandoverOutcome { Takeover, Reopened, Preserved, Timeout, StopFailed }
+internal enum HandoverOutcome { Takeover, Reopened, Preserved, Timeout, StopFailed, WriteFailed }
 
 internal sealed class HandoverPlan {
     internal Func<bool> RunningClient, RunningCore, RunningGuard, ReadyBackup, OwnNetwork, ProxyWanted;
@@ -17,6 +17,8 @@ internal sealed class HandoverPlan {
     internal long LimitMs=40000;
     internal long SettleMs=350;
     internal long RetryMs=1000;
+    internal long VerifyMs=1000;
+    internal long VerifyPollMs=100;
 
     internal HandoverOutcome Run(){
         long start=Now(),retryAt=start;
@@ -41,13 +43,47 @@ internal sealed class HandoverPlan {
                 try{
                     if(ReadyBackup()){
                         Sleep(SettleMs);
-                        if(RunningClient()||RunningCore()||!ReadyBackup())continue;
+                        if(RunningClient()){
+                            if(!StopForReopen())return HandoverOutcome.StopFailed;
+                            Info("Verge relaunched during handover.");
+                            return HandoverOutcome.Reopened;
+                        }
+                        if(Now()-start>=LimitMs){
+                            Info("Handover deadline reached during settle.");
+                            return HandoverOutcome.Timeout;
+                        }
+                        if(RunningCore()||!ReadyBackup())continue;
                         bool own=OwnNetwork();
                         string target="127.0.0.1:"+Port();
-                        if(own&&(!Standby||ProxyWanted())&&CurrentProxy()!=target)SetProxy();
-                        Info((Standby?"Safe standby / ":"PolessGuard fallback / ")+target+
-                            (own?"":" / existing proxy or PAC preserved"));
-                        return own?HandoverOutcome.Takeover:HandoverOutcome.Preserved;
+                        if(!own){
+                            Info((Standby?"Safe standby / ":"PolessGuard fallback / ")+target+
+                                " / existing proxy or PAC preserved");
+                            return HandoverOutcome.Preserved;
+                        }
+                        if((!Standby||ProxyWanted())&&CurrentProxy()!=target){
+                            SetProxy();
+                            long until=Now()+VerifyMs;
+                            string seen=CurrentProxy();
+                            while(seen!=target&&Now()<until&&Now()-start<LimitMs){
+                                if(!OwnNetwork()){
+                                    Info("Another proxy became active during verification. Existing settings preserved.");
+                                    return HandoverOutcome.Preserved;
+                                }
+                                Sleep(VerifyPollMs);
+                                seen=CurrentProxy();
+                            }
+                            if(seen!=target){
+                                if(!OwnNetwork())return HandoverOutcome.Preserved;
+                                if(Now()-start>=LimitMs){
+                                    Info("Handover deadline reached while verifying the proxy.");
+                                    return HandoverOutcome.Timeout;
+                                }
+                                Info("Proxy write was not observed for "+target+".");
+                                return HandoverOutcome.WriteFailed;
+                            }
+                        }
+                        Info((Standby?"Safe standby / ":"PolessGuard fallback / ")+target);
+                        return HandoverOutcome.Takeover;
                     }
                     // Only a guard that this run did not start can be stale.
                     // A fresh guard may legitimately need up to 22 seconds.
@@ -86,7 +122,8 @@ internal static class HandoverPolicy {
             case HandoverOutcome.Preserved:return 11;
             case HandoverOutcome.Timeout:return 12;
             case HandoverOutcome.StopFailed:return 13;
-            default:return 14;
+            case HandoverOutcome.WriteFailed:return 14;
+            default:return 15;
         }
     }
 }

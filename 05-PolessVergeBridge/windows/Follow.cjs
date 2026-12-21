@@ -57,14 +57,17 @@ const messages={
   changed:'检查期间选择发生变化。已保留原选择，未写入任何设置。',
   preserved:'AI 组未选择 Poless，或检查期间选择发生变化。已保留原选择。'
 }
-async function main(argv,q=localProviderApi(),log=console.log,err=console.error){
+async function main(argv,q,log=console.log,err=console.error){
   const opt=options(argv)
   if(!opt){err(usage);return 1}
   if(opt.help){log(usage);return 0}
   if(!opt.apply&&argv.length===0)
     log('未指定 --apply：本次只读检查，不修改任何设置。旧版无参数 Follow.cmd 请改为 node Follow.cjs --apply。')
   let state
-  try{state=opt.apply?await follow(q):await check(q)}
+  try{
+    if(!q)q=localProviderApi()
+    state=opt.apply?await follow(q):await check(q)
+  }
   catch{err('主订阅或本机转发未就绪。请打开桌面 Clash Verge - PolessVPN，在规则模式选 PolessVPN · AI Guard，再运行网络检查。');return 1}
   log(messages[state]||state)
   return state==='ready'?0:2

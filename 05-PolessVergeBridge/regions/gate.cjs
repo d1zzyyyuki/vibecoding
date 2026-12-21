@@ -10,6 +10,10 @@ class Selection {
     // actual egress matched. Polling the same selector must not renew an old
     // egress confirmation forever.
     this.confirmed=0;this.confirmEvery=io.confirmEvery||60000
+    // Re-verify read-only before the confirmation expires; a timely success
+    // keeps established region TCP connections, a failure still blocks them.
+    this.renewLead=Math.min(io.renewLead??20000,Math.floor(this.confirmEvery/2))
+    this.renewing=false
   }
   epoch(){return this.id}
   time(){return (this.io.now||Date.now)()}
@@ -24,6 +28,7 @@ class Selection {
   }
   reset(){
     this.id++;this.panel='';this.geo='';this.method='';this.pendingClick=false;this.nextRetry=0;this.retry=0;this.confirmed=0
+    this.renewing=false
     this.io.invalidate()
   }
   observe(code){
@@ -34,11 +39,18 @@ class Selection {
     this.last=now
     if(!byCode.has(code)&&code!=='FOLLOW')return this.lost()
     if(this.target===code){
-      if(this.phase==='blocked'&&this.nextRetry&&now>=this.nextRetry){
+      if(this.phase==='blocked'&&this.nextRetry&&now>=this.nextRetry&&!this.busy){
         this.nextRetry=0;this.start(this.pendingClick)
       }
-      if(this.phase==='ready'&&now-this.confirmed>=this.confirmEvery){
-        this.reset();this.due=now;this.emit('settling','verification-expired')
+      if(this.phase==='ready'){
+        const age=now-this.confirmed
+        if(age>=this.confirmEvery){
+          this.reset();this.due=now;this.emit('settling','verification-expired')
+        }else if(age>=this.confirmEvery-this.renewLead&&!this.busy)this.start(false)
+      }else if(this.renewing&&now-this.confirmed>=this.confirmEvery){
+        // The early check did not finish in time; withdraw approval and cut
+        // established connections. The in-flight result is rejected by epoch.
+        this.reset();this.retry=1;this.nextRetry=now+5000;this.emit('blocked','verification-expired')
       }
       if(this.phase==='settling'&&now>=this.due&&!this.busy)this.start(this.pendingClick)
       return
@@ -65,10 +77,14 @@ class Selection {
   async start(canClick){
     if(this.busy||!byCode.has(this.target))return
     this.busy=true
+    const renewal=this.phase==='ready'
+    this.renewing=renewal
     const ticket=this.id,code=this.target
     const valid=()=>{const now=this.time();return ticket===this.id&&this.target===code&&now>=this.last&&now-this.last<this.lifetime}
     const fail=reason=>{
       if(ticket!==this.id)return
+      if(this.renewing)this.io.invalidate()
+      this.renewing=false
       if(this.retry<3){this.nextRetry=this.time()+[5000,14000,43000][this.retry];this.retry++}
       this.emit('blocked',reason)
     }
@@ -98,6 +114,7 @@ class Selection {
       if(this.geo!==code)return fail(this.geo?'egress-mismatch':'egress-unavailable')
       if(!(await this.io.stillSelected(code))||!valid())return fail('selection-changed')
       this.retry=0;this.nextRetry=0
+      this.renewing=false
       this.confirmed=this.time()
       this.emit('ready')
     }catch{fail('adapter-unavailable')}

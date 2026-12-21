@@ -39,30 +39,45 @@ function dnsEvidence(data,target=targetHost){
   const recognized=['HOST_RESOLVER_MANAGER_JOB','HOST_RESOLVER_MANAGER_REQUEST','HOST_RESOLVER_SYSTEM_TASK','DNS_TRANSACTION']
     .some(name=>knownNames.has(name))
   const jobHosts=new Map()
+  const beginHosts=new Map()
   for(const ev of events){
     const name=types.get(ev?.type)||''
-    if(!jobTypes.has(name))continue
+    const isBegin=ev?.phase===undefined||ev?.phase===1
     const host=eventHost(ev.params)
-    if(host&&ev?.source?.id!==undefined&&!jobHosts.has(ev.source.id))jobHosts.set(ev.source.id,host)
+    if(!isBegin||!host||ev?.source?.id===undefined)continue
+    const key=name+'|'+ev.source.id
+    if(!beginHosts.has(key))beginHosts.set(key,host)
+    if(jobTypes.has(name)&&!jobHosts.has(ev.source.id))jobHosts.set(ev.source.id,host)
+  }
+  function hostFor(ev,name){
+    const direct=eventHost(ev.params)
+    if(direct)return direct
+    const sid=ev?.source?.id
+    if(sid===undefined)return ''
+    const paired=beginHosts.get(name+'|'+sid)||''
+    if(paired)return paired
+    return jobTypes.has(name)||name==='HOST_RESOLVER_SYSTEM_TASK'||/^DNS_TRANSACTION(?:_|$)/.test(name)
+      ?jobHosts.get(sid)||'':''
   }
   let dnsTransactions=0,systemTasks=0,resolverJobs=0,unknown=0
   for(const ev of events){
     const name=types.get(ev?.type)||''
     if(jobTypes.has(name)){
-      const host=eventHost(ev.params)
+      const host=hostFor(ev,name)
       if(!host)unknown++
       else if(host===target)resolverJobs++
       continue
     }
     if(name==='HOST_RESOLVER_SYSTEM_TASK'){
-      const host=eventHost(ev.params)||(ev?.source?.id!==undefined?jobHosts.get(ev.source.id)||'':'')
+      const host=hostFor(ev,name)
       if(!host)unknown++
       else if(host===target)systemTasks++
       continue
     }
     if(/^DNS_TRANSACTION(?:_|$)/.test(name)){
-      const host=eventHost(ev.params)
-      if(host===target)dnsTransactions++
+      const host=hostFor(ev,name)
+      if(host){if(host===target)dnsTransactions++}
+      else if(name==='DNS_TRANSACTION')unknown++
     }
   }
   let evidence='clean'

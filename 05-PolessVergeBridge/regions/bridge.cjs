@@ -2,6 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process')
 const {promisify}=require('node:util'),run=promisify(cp.execFile)
 const os=require('node:os')
+const {createHash}=require('node:crypto')
 const {byCode,byName,list,local,upstream}=require('./regions.cjs')
 const {createRelay}=require('./relay.cjs')
 const {Selection}=require('./gate.cjs')
@@ -63,7 +64,19 @@ function clientEvents(logsDir=logs,opts={}){
   const budget=opts.budget||262144
   const maxCarry=opts.maxCarry||1048576
   const clock=opts.now||Date.now
-  let previous='',offset=0,carry='',seen=false
+  let previous='',offset=0,carry='',seen=false,tail='',identity=''
+  function digest(fd,at){
+    const start=Math.max(0,at-64),len=at-start
+    if(len<=0)return ''
+    const b=Buffer.alloc(len)
+    let got=0
+    while(got<len){
+      const n=fs.readSync(fd,b,got,len-got,start+got)
+      if(n<=0)break
+      got+=n
+    }
+    return createHash('sha256').update(b.subarray(0,got)).digest('hex')
+  }
   return ()=>{
     let f
     const result={changed:false,gap:false,backlog:false}
@@ -71,12 +84,18 @@ function clientEvents(logsDir=logs,opts={}){
       const now=new Date(clock()),pad=x=>String(x).padStart(2,'0')
       const file=path.join(logsDir,'app-'+now.getFullYear()+'-'+pad(now.getMonth()+1)+'-'+pad(now.getDate())+'.log')
       const stat=fs.statSync(file)
-      if(previous!==file){if(previous!=='')result.gap=true;previous=file;offset=0;carry=''}
-      if(stat.size<offset){result.gap=true;offset=0;carry=''}
+      const id=(stat.ino||0)+':'+(stat.birthtimeMs||0)
+      if(previous!==file){if(previous!=='')result.gap=true;previous=file;offset=0;carry='';tail='';identity=id}
+      else if(identity&&id!=='0:0'&&identity!==id){result.gap=true;offset=0;carry='';tail=''}
+      if(stat.size<offset){result.gap=true;offset=0;carry='';tail=''}
+      if(offset>0&&tail){
+        f=fs.openSync(file,'r')
+        if(digest(f,offset)!==tail){result.gap=true;offset=0;carry='';tail=''}
+      }
       if(stat.size>offset){
         const take=Math.min(stat.size-offset,budget)
         const buf=Buffer.alloc(take)
-        f=fs.openSync(file,'r')
+        if(f===undefined)f=fs.openSync(file,'r')
         let got=0
         while(got<take){
           const n=fs.readSync(f,buf,got,take-got,offset+got)
@@ -91,7 +110,9 @@ function clientEvents(logsDir=logs,opts={}){
         if(carry.length>maxCarry){carry='';result.gap=true}
         if(complete&&pattern.test(complete))result.changed=true
         if(offset<stat.size)result.backlog=true
+        tail=digest(f,offset)
       }
+      identity=id
       seen=true
       return result
     }catch{

@@ -6,7 +6,8 @@ const {once}=require('node:events')
 const {setImmediate:tick}=require('node:timers/promises')
 const {question,fakeReply,tcp}=require('../windows/dns-probe.cjs')
 const {createRelay,chunk}=require('../regions/relay.cjs')
-const {summary}=require('../windows/edge-google.cjs')
+const {Selection}=require('../regions/gate.cjs')
+const {summary,dnsEvidence}=require('../windows/edge-google.cjs')
 const host='127.0.0.1'
 async function listen(t,server){
   server.listen(0,host)
@@ -151,4 +152,97 @@ test('Google browser check classifies DNS evidence by source and exact hostname'
     polledData:{quicInfo:{quic_enabled:false}}},good)
   assert.equal(noTypes.dnsEvidence,'insufficient')
   assert.equal(summary({...data([]),events:[{type:1,params:{line:'GET / HTTP/1.1'}}]},good).tunnel,false)
+})
+test('DNS evidence pairs same-source begin/end records and rejects unattributed queries',()=>{
+  const logEventTypes={HOST_RESOLVER_MANAGER_REQUEST:1,HOST_RESOLVER_SYSTEM_TASK:2,DNS_TRANSACTION:3}
+  const source={id:68,type:1}
+  const evaluate=events=>dnsEvidence({constants:{logEventTypes},events})
+  const start={type:1,phase:1,source,params:{host:'https://unrelated.example:443'}}
+  let r=evaluate([start])
+  assert.equal(r.evidence,'clean');assert.equal(r.unknown,0)
+  r=evaluate([start,{type:1,phase:2,source}])
+  assert.equal(r.evidence,'clean');assert.equal(r.unknown,0)
+  r=evaluate([{type:3,phase:1,source}])
+  assert.equal(r.evidence,'insufficient');assert.ok(r.unknown>=1)
+  r=evaluate([{type:3,phase:1,source,params:{hostname:'www.google.com'}},{type:3,phase:2,source}])
+  assert.equal(r.evidence,'external-dns');assert.equal(r.unknown,0)
+  r=evaluate([{type:3,phase:2,source}])
+  assert.equal(r.evidence,'insufficient')
+  r=evaluate([{type:1,phase:1,source,params:{host:'https://www.google.com:443'}},{type:2,phase:1,source}])
+  assert.equal(r.evidence,'system-resolver');assert.equal(r.dnsTransactions,0)
+})
+const wait=ms=>new Promise(r=>setTimeout(r,ms))
+async function stableLab(t,gate){
+  const echo=net.createServer(c=>{
+    c.on('error',()=>c.destroy())
+    c.once('data',buf=>{
+      if(!buf.equals(Buffer.from([5,1,0])))return c.destroy()
+      c.write(Buffer.from([5,0]));c.pipe(c)
+    })
+  })
+  echo.listen(0,host);await once(echo,'listening')
+  t.after(()=>echo.close())
+  const relay=createRelay(gate,{upstreamPort:echo.address().port})
+  relay.server.listen(0,host);await once(relay.server,'listening')
+  t.after(()=>relay.close())
+  const client=net.connect(relay.server.address().port,host)
+  t.after(()=>client.destroy())
+  await once(client,'connect')
+  client.write(Buffer.from([5,1,2]));assert.deepEqual([...(await chunk(client,2))],[5,2])
+  client.write(Buffer.concat([Buffer.from([1,2]),Buffer.from('JP'),Buffer.from([6]),Buffer.from('region')]))
+  assert.deepEqual([...(await chunk(client,2))],[1,0])
+  await wait(10)
+  return {relay,client}
+}
+test('a stable hand-picked region keeps its long connection across renewal cycles',async t=>{
+  let now=0,checks=0,clicks=0,relayRef
+  const gate=new Selection({now:()=>now,debounce:0,retryDelay:0,confirmEvery:6000,renewLead:2000,
+    publish(){},invalidate(){relayRef?.invalidate()},stillSelected:async()=>true,
+    panel:async(code,click)=>{if(click)clicks++;return {current:'JP'}},locate:async()=>{checks++;return 'JP'}})
+  gate.observe('JP');gate.observe('JP');await tick()
+  assert.equal(gate.allows('JP'),true)
+  const {relay,client}=await stableLab(t,gate);relayRef=relay
+  client.write('ping');assert.equal(String(await chunk(client,4)),'ping')
+  for(let step=0;step<14;step++){now+=1000;gate.observe('JP');await wait(15)}
+  assert.equal(gate.allows('JP'),true)
+  assert.equal(clicks,0)
+  assert.ok(checks>=4,'initial plus at least two renewals')
+  assert.equal(relay.count(),1)
+  client.write('still');assert.equal(String(await chunk(client,5)),'still')
+  assert.equal(clicks,0)
+})
+test('a missed renewal deadline cuts the connection and ignores a late success',async t=>{
+  let now=0,checks=0,finish,relayRef
+  const gate=new Selection({now:()=>now,debounce:0,retryDelay:0,confirmEvery:6000,renewLead:2000,
+    publish(){},invalidate(){relayRef?.invalidate()},stillSelected:async()=>true,
+    panel:async()=>({current:'JP'}),locate:async()=>{checks++;return checks===1?'JP':new Promise(r=>{finish=r})}})
+  gate.observe('JP');gate.observe('JP');await tick()
+  const {relay}=await stableLab(t,gate);relayRef=relay
+  for(let step=1;step<=4;step++){now=step*1000;gate.observe('JP');await wait(15)}
+  assert.equal(gate.phase,'verifying');assert.equal(relay.count(),1)
+  now=6000;gate.observe('JP');await wait(15)
+  assert.equal(gate.allows('JP'),false);assert.equal(relay.count(),0);assert.equal(gate.phase,'blocked')
+  finish('JP');await wait(20)
+  assert.equal(gate.allows('JP'),false);assert.notEqual(gate.phase,'ready')
+})
+test('a renewal mismatch or a client-change event cuts established region connections',async t=>{
+  let now=0,geo='JP',relayRef
+  const gate=new Selection({now:()=>now,debounce:0,retryDelay:0,confirmEvery:6000,renewLead:2000,
+    publish(){},invalidate(){relayRef?.invalidate()},stillSelected:async()=>true,
+    panel:async()=>({current:'JP'}),locate:async()=>geo})
+  gate.observe('JP');gate.observe('JP');await tick()
+  const first=await stableLab(t,gate);relayRef=first.relay
+  geo='SG'
+  for(let step=1;step<=4;step++){now=step*1000;gate.observe('JP');await wait(15)}
+  await wait(30)
+  assert.equal(gate.allows('JP'),false);assert.equal(first.relay.count(),0);assert.equal(gate.phase,'blocked')
+  let now2=0,second=null
+  const gate2=new Selection({now:()=>now2,debounce:0,retryDelay:0,confirmEvery:6000,renewLead:2000,
+    publish(){},invalidate(){second?.relay.invalidate()},stillSelected:async()=>true,
+    panel:async()=>({current:'JP'}),locate:async()=>'JP'})
+  gate2.observe('JP');gate2.observe('JP');await tick()
+  second=await stableLab(t,gate2)
+  assert.equal(gate2.allows('JP'),true);assert.equal(second.relay.count(),1)
+  gate2.clientChange();await wait(10)
+  assert.equal(gate2.allows('JP'),false);assert.equal(second.relay.count(),0)
 })

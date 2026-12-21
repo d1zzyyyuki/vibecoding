@@ -98,11 +98,11 @@ internal static class BridgeTests {
         }finally{s.Stop();}
     }
     sealed class HandoverFixture {
-        internal bool client,core,guard,ready=false,network=true,wanted=true,stopFails=false,switchPort=false;
+        internal bool client,core,guard,ready=false,network=true,wanted=true,stopFails=false,switchPort=false,ignoreProxyWrite=false;
         internal string proxy="";
         internal int port=17896,mixedOwner=0,edgeOwner=0;
         internal long clock=0,readyAt=-1,clientAt=-1,coreUntil=-1;
-        internal int sets=0,stops=0,starts=0,freed=0;
+        internal int sets=0,stops=0,starts=0,freed=0,reads=0;
         internal string info="";
         internal HandoverPlan Make(bool standby=true){
             return new HandoverPlan{
@@ -113,8 +113,8 @@ internal static class BridgeTests {
                 ReadyBackup=()=>ready||(guard&&readyAt>=0&&clock>=readyAt),
                 OwnNetwork=()=>network,
                 ProxyWanted=()=>wanted,
-                CurrentProxy=()=>proxy,
-                SetProxy=()=>{sets++;proxy="127.0.0.1:"+port;},
+                CurrentProxy=()=>{reads++;return proxy;},
+                SetProxy=()=>{sets++;if(!ignoreProxyWrite)proxy="127.0.0.1:"+port;},
                 StopGuard=()=>{stops++;if(stopFails)throw new IOException("guard stop");guard=false;},
                 StartGuard=()=>{starts++;guard=true;readyAt=clock+1000;},
                 SetFreePort=()=>{freed++;if(switchPort)port=port==17896?17897:17896;},
@@ -173,6 +173,39 @@ internal static class BridgeTests {
         var nw=new HandoverFixture();nw.wanted=false;
         Check(nw.Make().Run()==HandoverOutcome.Takeover,"proxy not wanted takeover");
         Check(nw.sets==0&&nw.starts==1,"proxy not wanted skips write");
+
+        var late=new HandoverFixture();late.coreUntil=39800;late.ready=true;
+        Check(late.Make().Run()==HandoverOutcome.Timeout,"late settle rechecks the deadline");
+        Check(late.clock==40150&&late.sets==0&&late.reads==0,"late settle does not write proxy");
+
+        var wf=new HandoverFixture();wf.ready=true;wf.ignoreProxyWrite=true;
+        Check(wf.Make().Run()==HandoverOutcome.WriteFailed,"unobserved proxy write is rejected");
+        Check(wf.sets==1&&wf.reads>=2&&wf.clock==1350,"bounded readback polls after write");
+        Check(HandoverPolicy.ExitCode(HandoverOutcome.WriteFailed)==14,"write failure exit nonzero");
+
+        long dclock=0;int dreads=0,dwrites=0;
+        var delayed=new HandoverPlan{
+            Standby=true,Now=()=>dclock,Sleep=ms=>dclock+=ms,Info=message=>{},
+            RunningClient=()=>false,RunningCore=()=>false,RunningGuard=()=>false,ReadyBackup=()=>true,
+            OwnNetwork=()=>true,ProxyWanted=()=>true,
+            CurrentProxy=()=>{dreads++;return dreads<5?"":"127.0.0.1:17896";},
+            SetProxy=()=>dwrites++,StopGuard=()=>{},StartGuard=()=>{},SetFreePort=()=>{},
+            OwnerMixed=()=>0,OwnerEdge=()=>0,Port=()=>17896
+        };
+        Check(delayed.Run()==HandoverOutcome.Takeover,"delayed proxy readback succeeds");
+        Check(dwrites==1&&dreads>=5&&dclock<40000,"delayed readback is bounded");
+
+        long oclock=0;int ocalls=0,owrites=0;
+        var other=new HandoverPlan{
+            Standby=true,Now=()=>oclock,Sleep=ms=>oclock+=ms,Info=message=>{},
+            RunningClient=()=>false,RunningCore=()=>false,RunningGuard=()=>false,ReadyBackup=()=>true,
+            OwnNetwork=()=>++ocalls<=2,ProxyWanted=()=>true,
+            CurrentProxy=()=>"",SetProxy=()=>owrites++,
+            StopGuard=()=>{},StartGuard=()=>{},SetFreePort=()=>{},
+            OwnerMixed=()=>0,OwnerEdge=()=>0,Port=()=>17896
+        };
+        Check(other.Run()==HandoverOutcome.Preserved,"another proxy during readback is preserved");
+        Check(owrites==1&&ocalls>=3,"other proxy detected after write");
 
         Check(BridgePolicy.ReadMixedPort("mixed-port: 17896\r\n")==17896,"mixed port 17896");
         Check(BridgePolicy.ReadMixedPort("mixed-port: 17897\n")==17897,"mixed port 17897");
