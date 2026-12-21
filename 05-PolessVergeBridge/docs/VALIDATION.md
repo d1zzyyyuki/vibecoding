@@ -27,7 +27,7 @@
 ## 第二轮复核（针对 7cc7b85，2026-12-22）
 
 - 复核发现：`Follow.cjs` 忽略参数（`--check`、拼错参数都会写两次 PUT）；日志增量超过 1 MiB 或超长未结束行会漏事件；同一选择器轮询会无限延长旧出口确认；Edge 的 `HOST_RESOLVER_SYSTEM_TASK` 无 params 时靠同一 source 的 `HOST_RESOLVER_MANAGER_JOB` 才能识别，旧正则还会把 `www.google.com.example` 误算；普通退出在 40 秒交接超时后仍返回 0。
-- 修复后：Node **47** 项（36 → 47），严格审计 **50** 个文件，manifest SHA-256 `bbc4d56fd2d2ce9d9aa4cb365dd4c0171e760aeb524e8faeb279a7e9678b11f2`；`tools\Build.ps1` 5 个组件 + BridgeTests 编译，**141** 项断言，5 个检查版均返回 64。全部在未构建的干净源码目录复跑通过。
+- 修复后：Node **47** 项（36 → 47），严格审计 **50** 个文件（manifest SHA-256 以本地 `node tools\audit.cjs --strict` 输出为准，不写死在受审文件里）；`tools\Build.ps1` 5 个组件 + BridgeTests 编译，**141** 项断言，5 个检查版均返回 64。全部在未构建的干净源码目录复跑通过。
 - 新增 `windows/BridgeHandover.cs`：以可注入的进程/端口/假时钟状态机测试 17896↔17897 切换、40 秒超时与临界前成功、旧 Guard 停止失败、用户重开、PAC/其他代理保留、ProxyWanted=false 不写代理。
 - `Follow.cjs` 仍兼容旧无参数启动器：无参数现在只读并明确提示改为 `--apply`，不会静默修改。
 - 对照 PR #2 补回：关闭旧连接后复查 `stillSelected`、Socks5 节点必须 `udp:false`、启动校验 `allow-lan/ipv6`、Edge User Data 缺失时优雅报错（新增一项 Node 测试）。
