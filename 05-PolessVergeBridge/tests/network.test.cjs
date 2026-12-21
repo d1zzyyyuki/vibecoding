@@ -119,19 +119,36 @@ test('anonymous and unselected regional attempts never reach the upstream',async
   assert.deepEqual([...(await chunk(b,2))],[1,1])
   assert.equal(lab.visits(),0)
 })
-test('Google browser check distinguishes a working search page from an error or local DNS lookup',()=>{
-  const data={constants:{logEventTypes:{HTTP_TRANSACTION_SEND_TUNNEL_HEADERS:1,DNS_TRANSACTION:2}},
-    events:[{type:1,params:{line:'CONNECT www.google.com:443 HTTP/1.1',new_config:{single_proxy:'PROXY 127.0.0.1:17895'},secure_dns_mode:0}}],
-    polledData:{quicInfo:{quic_enabled:false}}}
+test('Google browser check classifies DNS evidence by source and exact hostname',()=>{
+  const types={HTTP_TRANSACTION_SEND_TUNNEL_HEADERS:1,DNS_TRANSACTION:2,HOST_RESOLVER_MANAGER_JOB:3,HOST_RESOLVER_SYSTEM_TASK:4}
+  const tx={type:1,params:{line:'CONNECT www.google.com:443 HTTP/1.1',new_config:{single_proxy:'PROXY 127.0.0.1:17895'},secure_dns_mode:0}}
+  const data=events=>({constants:{logEventTypes:types},events:[tx,...events],polledData:{quicInfo:{quic_enabled:false}}})
   const good='<title>Google</title><textarea name="q"></textarea>'
-  assert.deepEqual(summary(data,good),{page:true,tunnel:true,proxied:true,googleDnsTransactions:0,secureDnsDisabled:true,quicDisabled:true})
-  assert.equal(summary(data,'<title>Google</title>').page,false)
-  assert.equal(summary(data,good+'<div id="main-frame-error">').page,false)
-  data.events.push({type:2,params:{hostname:'www.google.com'}})
-  assert.ok(summary(data,good).googleDnsTransactions>0)
-  data.events[data.events.length-1]={type:3,params:{hostname:'www.google.com'}}
-  data.constants.logEventTypes.HOST_RESOLVER_SYSTEM_TASK=3
-  assert.ok(summary(data,good).googleDnsTransactions>0)
-  data.events.shift()
-  assert.equal(summary(data,good).tunnel,false)
+  const clean=summary(data([]),good)
+  assert.deepEqual({page:clean.page,tunnel:clean.tunnel,proxied:clean.proxied,googleDnsTransactions:clean.googleDnsTransactions,
+    dnsEvidence:clean.dnsEvidence,secureDnsDisabled:clean.secureDnsDisabled,quicDisabled:clean.quicDisabled},
+  {page:true,tunnel:true,proxied:true,googleDnsTransactions:0,dnsEvidence:'clean',secureDnsDisabled:true,quicDisabled:true})
+  assert.equal(summary(data([]),'<title>Google</title>').page,false)
+  assert.equal(summary(data([]),good+'<div id="main-frame-error">').page,false)
+  const dns=summary(data([{type:2,params:{hostname:'www.google.com'}}]),good)
+  assert.equal(dns.googleDnsTransactions,1);assert.equal(dns.dnsEvidence,'external-dns')
+  const inline=summary(data([{type:4,params:{hostname:'www.google.com'}}]),good)
+  assert.equal(inline.googleDnsTransactions,0);assert.equal(inline.dnsEvidence,'system-resolver');assert.equal(inline.dnsSystemTasks,1)
+  const s={id:712,type:42}
+  const job=summary(data([{type:3,source:s,phase:1,params:{host:'https://www.google.com:443'}},
+    {type:4,source:s,phase:1},{type:4,source:s,phase:2,params:{address_list:['192.0.2.1']}}]),good)
+  assert.equal(job.dnsEvidence,'system-resolver');assert.ok(job.dnsSystemTasks>=1)
+  const unrelated=summary(data([{type:3,source:s,params:{host:'https://unrelated.example:443'}},
+    {type:4,source:s,phase:1}]),good)
+  assert.equal(unrelated.dnsEvidence,'clean')
+  const suffix=summary(data([{type:4,params:{hostname:'www.google.com.example'}}]),good)
+  assert.equal(suffix.dnsEvidence,'clean');assert.equal(suffix.googleDnsTransactions,0)
+  const jobOnly=summary(data([{type:3,params:{host:'www.google.com:443'}}]),good)
+  assert.equal(jobOnly.dnsEvidence,'resolver-job')
+  assert.equal(summary(data([{type:3,params:{host:''}}]),good).dnsEvidence,'insufficient')
+  assert.equal(summary(data([{type:4,source:{id:900,type:42},phase:1}]),good).dnsEvidence,'insufficient')
+  const noTypes=summary({constants:{logEventTypes:{HTTP_TRANSACTION_SEND_TUNNEL_HEADERS:1}},events:[tx],
+    polledData:{quicInfo:{quic_enabled:false}}},good)
+  assert.equal(noTypes.dnsEvidence,'insufficient')
+  assert.equal(summary({...data([]),events:[{type:1,params:{line:'GET / HTTP/1.1'}}]},good).tunnel,false)
 })

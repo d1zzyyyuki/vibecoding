@@ -5,11 +5,77 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
 const {promisify}=require('node:util')
 const run=promisify(require('node:child_process').execFile)
 const read=f=>JSON.parse(fs.readFileSync(f,'utf8'))
+const targetHost='www.google.com'
+const jobTypes=new Set(['HOST_RESOLVER_MANAGER_JOB','HOST_RESOLVER_MANAGER_REQUEST'])
+function hostOf(value){
+  if(typeof value!=='string')return ''
+  let s=value.trim().toLowerCase()
+  if(!s)return ''
+  s=s.replace(/^[a-z][a-z0-9+.-]*:\/\//,'')
+  if(s.includes('@'))s=s.slice(s.lastIndexOf('@')+1)
+  if(s[0]==='['){
+    const end=s.indexOf(']');if(end<0)return ''
+    s=s.slice(0,end+1)
+  }else{
+    const cut=Math.min(...[s.indexOf('/'),s.indexOf('?'),s.indexOf('#')].filter(i=>i>=0).concat([s.length]))
+    s=s.slice(0,cut)
+    const colon=s.lastIndexOf(':')
+    if(colon>=0&&s.indexOf(':')===colon)s=s.slice(0,colon)
+  }
+  return s.replace(/\.$/,'')
+}
+function eventHost(params){
+  if(!params||typeof params!=='object')return ''
+  for(const key of ['hostname','qname','host']){
+    const host=hostOf(params[key]);if(host)return host
+  }
+  return ''
+}
+function dnsEvidence(data,target=targetHost){
+  const map=data?.constants?.logEventTypes||{}
+  const types=new Map(Object.entries(map).map(([name,id])=>[id,name]))
+  const knownNames=new Set(Object.keys(map))
+  const events=Array.isArray(data?.events)?data.events:[]
+  const recognized=['HOST_RESOLVER_MANAGER_JOB','HOST_RESOLVER_MANAGER_REQUEST','HOST_RESOLVER_SYSTEM_TASK','DNS_TRANSACTION']
+    .some(name=>knownNames.has(name))
+  const jobHosts=new Map()
+  for(const ev of events){
+    const name=types.get(ev?.type)||''
+    if(!jobTypes.has(name))continue
+    const host=eventHost(ev.params)
+    if(host&&ev?.source?.id!==undefined&&!jobHosts.has(ev.source.id))jobHosts.set(ev.source.id,host)
+  }
+  let dnsTransactions=0,systemTasks=0,resolverJobs=0,unknown=0
+  for(const ev of events){
+    const name=types.get(ev?.type)||''
+    if(jobTypes.has(name)){
+      const host=eventHost(ev.params)
+      if(!host)unknown++
+      else if(host===target)resolverJobs++
+      continue
+    }
+    if(name==='HOST_RESOLVER_SYSTEM_TASK'){
+      const host=eventHost(ev.params)||(ev?.source?.id!==undefined?jobHosts.get(ev.source.id)||'':'')
+      if(!host)unknown++
+      else if(host===target)systemTasks++
+      continue
+    }
+    if(/^DNS_TRANSACTION(?:_|$)/.test(name)){
+      const host=eventHost(ev.params)
+      if(host===target)dnsTransactions++
+    }
+  }
+  let evidence='clean'
+  if(dnsTransactions>0)evidence='external-dns'
+  else if(systemTasks>0)evidence='system-resolver'
+  else if(resolverJobs>0)evidence='resolver-job'
+  else if(unknown>0||!recognized)evidence='insufficient'
+  return {evidence,dnsTransactions,systemTasks,resolverJobs,unknown}
+}
 function summary(data,dom){
   const types=new Map(Object.entries(data.constants.logEventTypes).map(([k,v])=>[v,k]))
   const e=data.events.filter(x=>x.params)
-  const dns=e.filter(x=>/^(?:DNS_TRANSACTION(?:_|$)|HOST_RESOLVER_SYSTEM_TASK$)/.test(types.get(x.type)||'')&&
-    /\bwww\.google\.com\b/i.test(JSON.stringify(x.params))).length
+  const dns=dnsEvidence(data,targetHost)
   const modes=[...new Set(e.map(x=>x.params.secure_dns_mode).filter(n=>n!==undefined))]
   const quic=[...new Set([data.polledData].flat().map(x=>x?.quicInfo?.quic_enabled).filter(n=>typeof n==='boolean'))]
   const proxied=e.some(({params:p})=>String(p.new_config?.single_proxy||'').includes('127.0.0.1:17895'))
@@ -17,8 +83,9 @@ function summary(data,dom){
     /CONNECT www\.google\.com:443\b/i.test(JSON.stringify(x.params)))
   const page=/<title[^>]*>\s*Google\s*<\/title>/i.test(dom)&&
     /<(?:textarea|input)\b[^>]*\bname="q"/i.test(dom)&&!/id="main-frame-error"/i.test(dom)
-  return {page,tunnel,proxied,googleDnsTransactions:dns,secureDnsDisabled:modes.length===1&&modes[0]===0,
-    quicDisabled:quic.length===1&&quic[0]===false}
+  return {page,tunnel,proxied,googleDnsTransactions:dns.dnsTransactions,dnsEvidence:dns.evidence,
+    dnsSystemTasks:dns.systemTasks,dnsResolverJobs:dns.resolverJobs,dnsUnknownEvents:dns.unknown,
+    secureDnsDisabled:modes.length===1&&modes[0]===0,quicDisabled:quic.length===1&&quic[0]===false}
 }
 async function check(name,data,exe){
   const settings=read(path.join(data,'Local State'))
@@ -41,7 +108,7 @@ async function check(name,data,exe){
       '--dump-dom','--timeout=16000','https://www.google.com/?hl=en'],{windowsHide:true,timeout:34000,maxBuffer:5*1024*1024})
     const result=summary(read(log),stdout)
     console.log(JSON.stringify({profile:name,...result}))
-    return result.page&&result.tunnel&&result.proxied&&result.googleDnsTransactions===0&&result.secureDnsDisabled&&result.quicDisabled
+    return result.page&&result.tunnel&&result.proxied&&result.dnsEvidence==='clean'&&result.secureDnsDisabled&&result.quicDisabled
   }finally{
     if(path.dirname(path.resolve(dir))===path.resolve(os.tmpdir())&&/^poless-google-[\w-]{6}$/.test(path.basename(dir))&&
        !fs.lstatSync(dir).isSymbolicLink())fs.rmSync(dir,{recursive:true,force:true,maxRetries:14,retryDelay:250})
@@ -65,7 +132,7 @@ async function main(){
   if(!names.length)throw Error('no-profile')
   for(const name of names)if(!await check(name,data,exe))process.exitCode=1
 }
-module.exports={summary}
+module.exports={summary,dnsEvidence}
 if(require.main===module&&!process.env.NODE_TEST_CONTEXT)main().catch(e=>{
   console.error('Edge Google check incomplete. Check the current profile, browser policy and PolessVPN connection.')
   process.exitCode=1
