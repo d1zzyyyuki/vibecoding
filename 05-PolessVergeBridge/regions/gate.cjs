@@ -4,12 +4,12 @@ const {setTimeout:pause}=require('node:timers/promises')
 class Selection {
   constructor(io){
     this.io=io;this.id=0;this.target='';this.phase='idle';this.panel='';this.geo=''
-    this.last=0;this.due=0;this.touched=false;this.pendingClick=false
+    this.last=0;this.due=0;this.pendingClick=false
     this.busy=false;this.lifetime=io.lifetime||3500;this.nextRetry=0;this.retry=0
   }
   epoch(){return this.id}
   allows(code){return byCode.has(code)&&this.phase==='ready'&&this.target===code&&this.geo===code&&this.panel===code&&
-    Date.now()-this.last<this.lifetime}
+    Date.now()>=this.last&&Date.now()-this.last<this.lifetime}
   pending(code){return code===this.target&&['settling','switching','verifying','checking'].includes(this.phase)}
   blocked(code){return code===this.target&&this.phase==='blocked'}
   emit(phase,reason=''){
@@ -22,7 +22,9 @@ class Selection {
   }
   observe(code){
     const now=Date.now()
-    const continuous=!!(this.target&&now-this.last<this.lifetime)
+    const continuous=!!(this.target&&now>=this.last&&now-this.last<this.lifetime)
+    // A timer gap (including laptop resume) must not renew old approval.
+    if(this.target&&!continuous)this.lost()
     this.last=now
     if(!byCode.has(code)&&code!=='FOLLOW')return this.lost()
     if(this.target===code){
@@ -44,14 +46,14 @@ class Selection {
     this.reset();this.target='';this.last=0;this.emit('idle','verge-unavailable')
   }
   clientChange(){
-    if(!byCode.has(this.target)||this.busy||this.phase==='settling')return
+    if(!byCode.has(this.target)||this.phase==='settling')return
     this.reset();this.due=Date.now()+550;this.emit('settling','client-state-changed')
   }
   async start(canClick){
     if(this.busy||!byCode.has(this.target))return
     this.busy=true
     const ticket=this.id,code=this.target
-    const valid=()=>ticket===this.id&&this.target===code&&Date.now()-this.last<this.lifetime
+    const valid=()=>ticket===this.id&&this.target===code&&Date.now()>=this.last&&Date.now()-this.last<this.lifetime
     this.pendingClick=false
     const fail=reason=>{
       if(ticket!==this.id)return

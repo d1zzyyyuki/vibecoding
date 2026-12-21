@@ -1,10 +1,12 @@
 'use strict'
 // Read-only status via the current user's Verge sidecar pipe. Never expose an HTTP controller.
-const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),net=require('node:net')
+const fs=require('node:fs'),path=require('node:path')
 const {strict:assert}=require('node:assert')
-const {Resolver}=require('node:dns').promises
-const base=path.join(process.env.APPDATA,'io.github.clash-verge-rev.clash-verge-rev')
-const bridge=path.join(process.env.LOCALAPPDATA,'ClashAIGuard-Poless','Clash-Verge')
+const dns=require('./dns-probe.cjs')
+const controller=require(fs.existsSync(path.join(__dirname,'Regions','verge-api.cjs'))
+  ?'./Regions/verge-api.cjs':'../regions/verge-api.cjs')
+const base=path.join(process.env.APPDATA||'.','io.github.clash-verge-rev.clash-verge-rev')
+const bridge=path.join(process.env.LOCALAPPDATA||'.','ClashAIGuard-Poless','Clash-Verge')
 const read=name=>fs.readFileSync(path.join(base,name),'utf8')
 function regionState(provider,group){
   if(!provider)return null
@@ -16,7 +18,8 @@ function regionState(provider,group){
     const target=group.now==='PolessVPN'?'FOLLOW':names.get(group.now)
     const active=JSON.parse(fs.readFileSync(path.join(dir,'status.json'),'utf8'))
     const binding=path.join(dir,'StartRegions.ps1')
-    result.startup=read('verge.yaml').split(/\r?\n/).some(l=>l.startsWith('startup_script:')&&l.includes(binding))
+    result.launcher=/\/ regions managed\b/.test(fs.readFileSync(path.join(bridge,'route-status.txt'),'utf8'))
+    result.startup=result.launcher||read('verge.yaml').split(/\r?\n/).some(l=>l.startsWith('startup_script:')&&l.includes(binding))
     result.extended=read('profiles/sExtPolessAI.js').replace(/\r/g,'')===fs.readFileSync(path.join(dir,'sExtPolessAI.js'),'utf8').replace(/\r/g,'')
     result.complete=result.count===20&&names.size===20&&group.all?.length===21&&group.all.includes('PolessVPN')&&
       [...names.keys()].every(n=>group.all.includes(n)&&provider.proxies.some(p=>p.name===n&&p.type==='Socks5'&&p.udp===false))
@@ -31,24 +34,29 @@ function regionState(provider,group){
   }catch{}
   return result
 }
-function api(endpoint){
-  const raw=read('clash-verge.yaml')
-  const pipe=raw.match(/^external-controller-pipe: ['"]?([^\r\n'"]+)/m)?.[1]
-  if(!pipe?.startsWith('\\\\.\\pipe\\verge-mihomo-sidecar-release-')||!/^[\w-]+$/.test(pipe.split('\\').pop()))throw Error('Unexpected sidecar pipe')
-  const secret=raw.match(/^secret: ['"]?([a-f0-9]{64})['"]?\s*$/m)?.[1]
-  return new Promise((resolve,reject)=>{
-    const req=http.get({socketPath:pipe,path:endpoint,headers:secret?{Authorization:'Bearer '+secret}:{},agent:false,timeout:4500},res=>{
-      let body=''
-      res.setEncoding('utf8').on('data',c=>body+=c).on('error',reject).on('end',()=>{
-        if(res.statusCode!==200)return reject(Error('Mihomo '+endpoint+' returned '+res.statusCode))
-        try{resolve(JSON.parse(body))}catch{reject(Error('Bad response from '+endpoint))}
-      })
-    })
-    req.on('timeout',()=>req.destroy(new Error('timeout'))).on('error',reject)
+function api(endpoint){return controller.connect()(endpoint)}
+function protectedTable(rules) {
+  if(!Array.isArray(rules)||rules.at(-1)?.type!=='Match'||rules.at(-1)?.proxy!=='其他'||
+     rules.filter(r=>r.type==='Match').length!==1)return false
+  const firstDirect=rules.findIndex(r=>r.proxy==='DIRECT')
+  const checks=[['GeoSite','google'],['RuleSet','ai-core'],['RuleSet','claude-core'],['RuleSet','ai-auth']]
+  return firstDirect>0&&checks.every(([type,payload])=>{
+    const n=rules.findIndex(r=>r.type===type&&r.payload===payload)
+    return n>=0&&n<firstDirect&&rules[n].proxy==='AI'
+  })
+}
+function protectedDns(raw) {
+  const policy=raw.replace(/\r/g,'').split(/^  nameserver-policy:\n/m)[1]?.split(/^[^ ]|^  [^ ]/m)[0]||''
+  return ['geosite:google','rule-set:ai-core','rule-set:claude-core','rule-set:ai-auth'].every(name=>{
+    const lines=policy.split('    '+name+':\n')
+    if(lines.length!==2)return false
+    const entries=lines[1].split(/^    [^-]/m)[0].trimEnd().split('\n')
+    return entries.length>=1&&entries.every(l=>/^    - https:\/\/(?:1\.1\.1\.1|8\.8\.8\.8)\/dns-query#AI$/.test(l))
   })
 }
 async function status(){
-  const [version,config,proxy,providers,rules,pr]=await Promise.all(['/version','/configs','/proxies','/providers/rules','/rules','/providers/proxies'].map(api))
+  const query=controller.connect()
+  const [version,config,proxy,providers,rules,pr]=await Promise.all(['/version','/configs','/proxies','/providers/rules','/rules','/providers/proxies'].map(route=>query(route)))
   const names=['ai-list','loyal-private','loyal-reject','loyal-proxy','loyal-direct','loyal-lancidr','loyal-cncidr','loyal-telegramcidr']
   const counts=Object.fromEntries(names.map(name=>[name,providers.providers[name]?.ruleCount||0]))
   const groups=Object.fromEntries(['AI','其他','DNS','Poless'].map(k=>[k,proxy.proxies[k]?.now]))
@@ -59,33 +67,41 @@ async function status(){
   const raw=read('clash-verge.yaml')
   const remote=read('profiles.yaml')
   const local=fs.readFileSync(path.join(bridge,'Poless-Clash.yaml'),'utf8').trim().replace(/\r/g,'')
-  const d=new Resolver({timeout:3000,tries:1})
-  d.setServers(['127.0.0.1:1053'])
-  const fake=await Promise.all(['chatgpt.com','claude.ai','gemini.google.com'].map(async h=>{
-    const ips=await d.resolve4(h).catch(()=>[])
-    return ips.length>0&&ips.every(ip=>net.isIPv4(ip)&&ip.startsWith('198.19.'))
-  }))
-  const result={checked:new Date().toISOString(),version:version.version,mode:config.mode,mixedPort:config['mixed-port'],
+  const dnsConfigured=/^  listen: 127\.0\.0\.1:17953\r?$/m.test(raw)
+  const active=controller.localSource(remote)
+  const managedProvider=controller.localProvider(raw)&&published?.vehicleType==='HTTP'&&
+    published.proxies?.length===1&&published.proxies[0].name==='PolessVPN'
+  const probes=active&&dnsConfigured&&/^  enhanced-mode: fake-ip\r?$/m.test(raw)
+    ?await dns.probe():{port:dns.port,udp:false,tcp:false}
+  const settings=read('verge.yaml')
+  const quiet=/^enable_auto_launch: false\r?$/m.test(settings)&&/^enable_silent_start: true\r?$/m.test(settings)&&/^auto_check_update: false\r?$/m.test(settings)
+  const protectedGroups=['AI','其他'].every(k=>proxy.proxies[k]?.type==='Selector'&&
+    proxy.proxies[k].all?.join(',')==='Poless,REJECT')
+  const protectedRules=protectedTable(rules.rules)&&['GEOSITE,google,AI','RULE-SET,ai-core,AI','RULE-SET,claude-core,AI',
+    'RULE-SET,loyal-cncidr,DIRECT,no-resolve','MATCH,其他'].every(r=>raw.includes('- '+r+'\n')||raw.includes('- '+r+'\r\n'))
+  const result={checked:new Date().toISOString(),version:version.version,mode:config.mode,mixedPort:config['mixed-port'],edgePort:config.port,
     allowLan:config['allow-lan'],tun:config.tun?.enable,ipv6:config.ipv6,
     tcpControllerDisabled:/^external-controller: (?:''|"")\s*$/m.test(raw),
-    active:/^current: RPolessAI\s*$/m.test(remote)&&remote.includes('http://127.0.0.1:17898/poless.yaml'),
+    active,managedProvider,protectedGroups,protectedRules,protectedDns:protectedDns(raw),quiet,
     safe:/^current: LSafeLocal\s*$/m.test(remote)&&raw.includes('RULE-SET,ai-core,REJECT'),
     sameProfile:read('profiles/RPolessAI.yaml').trim().replace(/\r/g,'')===local,groups,ruleCount:rules.rules.length,providers:counts,
-    updated:published?.updatedAt,upstream:node?.type,udp:node?.udp,aiDNS:fake.every(Boolean),regions}
+    updated:published?.updatedAt,upstream:node?.type,udp:node?.udp,dns:probes,aiDNS:probes.udp&&probes.tcp,regions}
   return result
 }
-module.exports={api,status}
+module.exports={api,status,protectedTable,protectedDns}
 if(require.main===module)status().then(r=>{
   console.log(JSON.stringify(r,null,2))
   assert.equal(r.mode.toLowerCase(),'rule')
-  assert.equal(r.mixedPort,17897)
+  assert.ok([17896,17897].includes(r.mixedPort))
+  assert.equal(r.edgePort,17895)
   assert.equal(r.allowLan,false)
   assert.equal(r.tun,false)
   assert.equal(r.ipv6,false)
   assert.ok(r.active&&r.sameProfile&&r.tcpControllerDisabled&&r.aiDNS)
   assert.deepEqual(r.groups,{'AI':'Poless','其他':'Poless','DNS':'其他','Poless':r.regions?r.groups.Poless:'PolessVPN'})
   if(r.regions)assert.ok(r.regions.complete&&r.regions.ready&&r.regions.extended&&r.regions.startup)
-  assert.equal(r.ruleCount,37)
+  assert.equal(r.ruleCount,41)
+  assert.ok(r.protectedGroups&&r.protectedRules&&r.protectedDns&&r.managedProvider&&r.quiet)
   assert.ok(Object.values(r.providers).every(n=>n>0))
   assert.equal(r.upstream?.toLowerCase(),'socks5')
   assert.equal(r.udp,false)

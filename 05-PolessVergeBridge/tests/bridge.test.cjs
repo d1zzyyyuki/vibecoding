@@ -1,0 +1,283 @@
+'use strict'
+const test=require('node:test')
+const assert=require('node:assert/strict')
+const path=require('node:path'),os=require('node:os'),fs=require('node:fs')
+const {spawnSync}=require('node:child_process')
+const {randomBytes}=require('node:crypto')
+const {setImmediate:tick}=require('node:timers/promises')
+const {makeRefresh,checkedSelection}=require('../regions/bridge.cjs')
+const {list}=require('../regions/regions.cjs')
+const {Selection}=require('../regions/gate.cjs')
+const {validate,localSource,localProvider,endpoint,permitted}=require('../regions/verge-api.cjs')
+const {follow}=require('../windows/Follow.cjs')
+const {templates,prepare}=require('../tools/prepare-profiles.cjs')
+const {protectedTable,protectedDns}=require('../windows/verify-verge.cjs')
+const local='http://127.0.0.1:17898/'
+const route='/providers/proxies/Poless-Local'
+const profile=[
+  'current: RPolessAI','items:','- uid: RPolessAI','  type: remote',
+  '  file: RPolessAI.yaml','  url: '+local+'poless.yaml','- uid: Other','  type: local',''
+].join('\n')
+const pipe='\\\\.\\pipe\\verge-mihomo-sidecar-release-'+randomBytes(12).toString('hex')
+const config=['port: 17895','mixed-port: 17896','mode: rule','allow-lan: false','tun:','  enable: false',
+  "external-controller: ''",'external-controller-pipe: '+pipe,'secret: '+randomBytes(32).toString('hex'),
+  'proxy-providers:','  Poless-Local:','    type: http','    url: '+local+'nodes.yaml',
+  '    path: ./proxy_providers/poless-local.yaml','    proxy: DIRECT','    interval: 15',''
+].join('\n')
+const provider=type=>({name:'Poless-Local',vehicleType:'HTTP',proxies:[{name:'PolessVPN',type}]})
+const group=(now='PolessVPN')=>({name:'Poless',type:'Selector',all:['PolessVPN',...list.map(x=>x.name)],now})
+function refreshFixture(){
+  const a={time:0,tunnel:false,ready:false,type:'Reject',reads:0,writes:0}
+  a.get=async (url,method='GET')=>{
+    assert.equal(url,route)
+    if(method==='GET'){a.reads++;return provider(a.type)}
+    assert.equal(method,'PUT')
+    a.writes++
+    a.type=a.tunnel&&a.ready?'Socks5':'Reject'
+  }
+  a.refresh=makeRefresh(()=>a.get,()=>a.tunnel,()=>a.time)
+  return a
+}
+test('late tunnel, late listener, cached rejection and disconnect reconcile without log events',async()=>{
+  const t=refreshFixture()
+  assert.equal(await t.refresh(),false)
+  t.time=13000;t.tunnel=true
+  assert.equal(await t.refresh(),true);assert.equal(t.type,'Reject')
+  t.ready=true;t.time+=400
+  assert.equal(await t.refresh(),false)
+  t.time+=420
+  assert.equal(await t.refresh(),true);assert.equal(t.type,'Socks5')
+  t.tunnel=false;t.time+=950
+  assert.equal(await t.refresh(),true);assert.equal(t.type,'Reject')
+  t.tunnel=true;t.time+=1600
+  assert.equal(await t.refresh(),true);assert.equal(t.type,'Socks5')
+  assert.equal(t.writes,4)
+})
+test('refresh continues after warmup and is throttled under repeated notifications',async()=>{
+  const t=refreshFixture()
+  t.tunnel=true
+  await t.refresh()
+  for(let i=0;i<7;i++){t.time+=100;await t.refresh(true)}
+  assert.equal(t.writes,1)
+  t.time=19500;await t.refresh()
+  t.ready=true;t.time+=3501
+  await t.refresh()
+  assert.equal(t.type,'Socks5')
+})
+test('controller failures, unrecognized provider and missing tunnel state cause no mutation',async()=>{
+  for(const value of [null,{}, {...provider('Reject'),vehicleType:'File'},
+    {...provider('Reject'),name:'Another'},provider('Direct'),
+    {...provider('Reject'),proxies:[{name:'Other',type:'Reject'}]},
+    {...provider('Reject'),proxies:Array(2).fill(provider('Reject').proxies[0])}]){
+    let writes=0
+    const refresh=makeRefresh(()=>async(route,method)=>{if(method)writes++;return value},()=>true)
+    assert.equal(await refresh(),false);assert.equal(writes,0)
+  }
+  let calls=0
+  for(const up of [()=>{throw Error('offline')},()=>undefined,()=>0]){
+    const refresh=makeRefresh(()=>{calls++},up)
+    assert.equal(await refresh(),false)
+  }
+  assert.equal(calls,0)
+  assert.equal(await makeRefresh(()=>{throw Error('unavailable')},()=>true)(),false)
+})
+test('overlapping checks coalesce and do not act on an outdated tunnel observation',async()=>{
+  const t=refreshFixture()
+  let resolve
+  t.tunnel=true
+  const previous=t.get
+  t.get=async (r,m)=>m?previous(r,m):new Promise(ok=>{resolve=ok})
+  const pending=t.refresh()
+  t.time+=2000
+  assert.equal(await t.refresh(),false)
+  t.tunnel=false
+  resolve(provider('Reject'))
+  assert.equal(await pending,false)
+  assert.equal(t.writes,0)
+})
+test('the managed URL must belong to the actual selected record and provider',()=>{
+  for(const eol of ['\r\n','\n']){
+    assert.ok(localSource(profile.replaceAll('\n',eol)))
+    assert.ok(localProvider(config.replaceAll('\n',eol)))
+  }
+  for(const pair of [['current: RPolessAI','current: Other'],['type: remote','type: local'],['17898','17899'],
+    ['file: RPolessAI.yaml','file: Other.yaml'],['  url:','  url: https://example.invalid\n  url:']])
+    assert.equal(localSource(profile.replace(...pair)),false)
+  assert.equal(localSource(profile+profile),false)
+  assert.equal(localSource(profile.replace('17898','9999')+'  url: '+local+'poless.yaml\n'),false)
+  for(const pair of [['17898','18000'],['type: http','type: file'],['proxy: DIRECT','proxy: Other'],['nodes.yaml','poless.yaml'],['interval: 15','interval: 150']])
+    assert.equal(localProvider(config.replace(...pair)),false)
+  assert.equal(localProvider(config+'  Poless-Local:\n'),false)
+})
+test('pipe-only protocol rejects wrong modes, open controllers, duplicate fields and nested paths',()=>{
+  assert.equal(validate(config,profile).pipe,pipe)
+  assert.equal(validate(config.replace('17896','17897'),profile).pipe,pipe)
+  for(const pair of [['17895','8080'],['17896','1080'],['mode: rule','mode: direct'],['allow-lan: false','allow-lan: true'],
+    ['enable: false','enable: true'],["controller: ''",'controller: 127.0.0.1:8080'],[pipe,pipe+'\\other'],
+    [pipe,'not-a-pipe'],['secret: ','secret: x']])
+    assert.throws(()=>validate(config.replace(...pair),profile))
+  assert.throws(()=>endpoint(config+"\nexternal-controller: ''\n"))
+  assert.throws(()=>endpoint(config+'\nsecret: '+randomBytes(32).toString('hex')+'\n'))
+  assert.throws(()=>validate(config,profile.replace('RPolessAI','Other')))
+})
+test('only managed local refresh, follow and specific previous connections can change',()=>{
+  for(const m of ['PUT','POST','DELETE','PATCH']){
+    for(const r of ['/configs','/connections','/proxies/AI','/providers/proxies/Other',route+'?url=x'])
+      assert.equal(permitted(r,m,true),false)
+    assert.equal(permitted(route,m,false),false)
+  }
+  assert.ok(permitted(route,'PUT',true))
+  assert.ok(permitted('/proxies/Poless','PUT',true))
+  assert.ok(permitted('/connections/'+randomBytes(16).toString('hex'),'DELETE',true))
+  assert.ok(!permitted('https://example.invalid','GET',true))
+})
+test('only a complete selector with unique known labels is accepted',()=>{
+  assert.equal(checkedSelection(group()),'FOLLOW')
+  for(const item of list)assert.equal(checkedSelection(group(item.name)),item.code)
+  for(const item of [null,{...group(),all:[]},{...group(),type:'URLTest'},{...group(),all:Array(21).fill('PolessVPN')},group('Invalid')])
+    assert.equal(checkedSelection(item),'')
+})
+function fixture(now='PolessVPN',ai='Poless',type='Socks5'){
+  const v={p:provider(type),s:group(now),g:{type:'Selector',now:ai,all:['Poless','REJECT']},calls:[]}
+  v.ask=async(r,m)=>{
+    if(m){
+      v.calls.push([r,m])
+      if(r==='/proxies/Poless')v.s=group()
+      return
+    }
+    return {'/proxies/AI':v.g,'/proxies/Poless':v.s,'/configs':{mode:'rule',port:17895,'mixed-port':17896,'allow-lan':false,tun:{enable:false}},[route]:v.p}[r]
+  }
+  return v
+}
+test('manual follow respects REJECT and never changes the selected VPN region',async()=>{
+  const blocked=fixture(list[0].name,'REJECT')
+  assert.equal(await follow(blocked.ask),'blocked')
+  assert.deepEqual(blocked.calls,[])
+  const open=fixture(list[0].name)
+  assert.equal(await follow(open.ask),'ready')
+  assert.deepEqual(open.calls,[['/proxies/Poless','PUT'],[route,'PUT']])
+  const offline=fixture('PolessVPN','Poless','Reject')
+  offline.s.all=['PolessVPN']
+  assert.equal(await follow(offline.ask),'offline')
+  assert.deepEqual(offline.calls,[[route,'PUT']])
+})
+test('manual follow checks the provider before changing anything and rechecks selection',async()=>{
+  const x=fixture(list[1].name)
+  x.p.vehicleType='File'
+  await assert.rejects(follow(x.ask))
+  assert.deepEqual(x.calls,[])
+  const y=fixture(list[1].name)
+  let reads=0
+  assert.equal(await follow((route,method)=>{
+    if(route==='/proxies/Poless'&&++reads>1)return group(list[2].name)
+    return y.ask(route,method)
+  }),'changed')
+  assert.deepEqual(y.calls,[])
+})
+test('stale, resumed or changing sessions require new approval with no automatic click',async()=>{
+  let calls=0,invalidated=0,finish
+  const gate=new Selection({debounce:0,lifetime:10000,publish(){},invalidate(){invalidated++},
+    stillSelected:async()=>true,panel:async(code,click)=>{if(click)calls++;return {current:code}},locate:async()=>'JP'})
+  gate.observe('JP');gate.observe('JP');await tick()
+  assert.ok(gate.allows('JP'))
+  gate.last-=15000
+  gate.observe('JP')
+  assert.equal(gate.allows('JP'),false)
+  assert.equal(gate.phase,'settling')
+  gate.io.locate=()=>new Promise(r=>{finish=r})
+  gate.observe('JP');await tick()
+  assert.equal(gate.phase,'verifying')
+  gate.clientChange();finish('JP');await tick()
+  assert.equal(gate.allows('JP'),false)
+  assert.ok(invalidated>=3)
+  assert.equal(calls,0)
+})
+test('active routing order and actual protected DNS upstreams matter',()=>{
+  const r=[['GeoSite','google'],['RuleSet','ai-core'],['RuleSet','claude-core'],['RuleSet','ai-auth']].map(([type,payload])=>({type,payload,proxy:'AI'}))
+  r.push({proxy:'DIRECT'},{type:'Match',proxy:'其他'})
+  assert.ok(protectedTable(r))
+  assert.ok(!protectedTable([{proxy:'DIRECT'},...r]))
+  assert.ok(!protectedTable(r.toReversed()))
+  assert.ok(!protectedTable([{...r[0],proxy:'其他'},...r.slice(1)]))
+  const policy='  nameserver-policy:\n'+['geosite:google','rule-set:ai-core','rule-set:claude-core','rule-set:ai-auth'].map(k=>
+    '    '+k+':\n    - https://1.1.1.1/dns-query#AI\n').join('')+'sniffer:\n'
+  assert.ok(protectedDns(policy))
+  assert.ok(!protectedDns(policy.replace('#AI','#DIRECT')))
+  assert.ok(!protectedDns(policy.replace('#AI','#AI\n    - system')))
+})
+function sandbox(t){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'poless-unit-'))
+  t.after(()=>{
+    assert.equal(path.dirname(path.resolve(dir)),path.resolve(os.tmpdir()))
+    assert.match(path.basename(dir),/^poless-unit-[a-z0-9_-]{6}$/i)
+    assert.ok(!fs.lstatSync(dir).isSymbolicLink())
+    fs.rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:120})
+  })
+  return dir
+}
+test('unrecognized templates or an existing output directory are never overwritten',t=>{
+  const d=sandbox(t)
+  for(const f of Object.keys(templates))fs.writeFileSync(path.join(d,f),'fixture')
+  const out=path.join(d,'output')
+  assert.throws(()=>prepare(d,out),/Template mismatch/)
+  assert.equal(fs.existsSync(out),false)
+  fs.mkdirSync(out)
+  assert.throws(()=>prepare(d,out),/new output directory/)
+})
+function browser(t) {
+  const home=sandbox(t)
+  const root=path.join(home,'ClashAIGuard-Poless','tests','edge-rehearsal')
+  fs.mkdirSync(root,{recursive:true})
+  const local=path.join(root,'Local State')
+  const initial='{"clock":9223372036854775807,"browser":{"enabled_labs_experiments":["other@2","enable-quic@1"]}}'
+  fs.writeFileSync(local,initial)
+  function add(name,data='{"other":9007199254740993}'){
+    const location=path.join(root,name,'Preferences')
+    fs.mkdirSync(path.dirname(location))
+    fs.writeFileSync(location,data)
+    return location
+  }
+  const run=(action,expected=0)=>{
+    const r=spawnSync(process.execPath,[path.join(__dirname,'..','windows','edge-settings.cjs'),action,'--test'],
+      {encoding:'utf8',windowsHide:true,env:{...process.env,LOCALAPPDATA:home}})
+    assert.equal(r.status,expected,r.stderr)
+    return r.stdout
+  }
+  return {initial,local,add,run}
+}
+test('Edge fixture keeps numeric precision, handles added or removed profiles and is reversible',t=>{
+  const b=browser(t),file=b.add('Default')
+  b.run('check',2);b.run('apply')
+  const after=fs.readFileSync(file,'utf8')
+  assert.match(after,/9007199254740993/)
+  assert.match(after,/disable_non_proxied_udp/)
+  b.run('apply')
+  assert.equal(fs.readFileSync(file,'utf8'),after)
+  const profile=b.add('Profile 12')
+  const guest=b.add('Guest Profile')
+  b.run('check',2)
+  b.run('apply')
+  const result=JSON.parse(b.run('check'))
+  assert.equal(result.length,3)
+  assert.ok(result.flatMap(x=>x.fields).every(x=>x.applied))
+  assert.match(fs.readFileSync(profile,'utf8'),/127\.0\.0\.1:17895/)
+  assert.doesNotMatch(fs.readFileSync(guest,'utf8'),/17895/)
+  fs.unlinkSync(profile)
+  const fresh=b.add('Profile 3')
+  b.run('restore')
+  assert.equal(fs.readFileSync(b.local,'utf8'),b.initial)
+  assert.equal(fs.readFileSync(file,'utf8'),'{"other":9007199254740993}')
+  assert.equal(fs.readFileSync(fresh,'utf8'),'{"other":9007199254740993}')
+})
+test('an explicit proxy aborts apply across all profiles and later edits survive restore',t=>{
+  const b=browser(t),file=b.add('Default'),second=b.add('Profile 1','{"proxy":{"mode":"pac_script"}}')
+  b.run('apply',1)
+  assert.equal(fs.readFileSync(b.local,'utf8'),b.initial)
+  fs.writeFileSync(second,'{}')
+  b.run('apply')
+  const custom=JSON.parse(fs.readFileSync(file,'utf8'))
+  custom.proxy={mode:'system'}
+  fs.writeFileSync(file,JSON.stringify(custom))
+  b.run('restore')
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')).proxy,{mode:'system'})
+})

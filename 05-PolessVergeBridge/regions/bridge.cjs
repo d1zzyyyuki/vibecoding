@@ -1,43 +1,22 @@
 'use strict'
-const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),cp=require('node:child_process')
+const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process')
 const {promisify}=require('node:util'),run=promisify(cp.execFile)
+const os=require('node:os')
 const {byCode,byName,list,local,upstream}=require('./regions.cjs')
 const {createRelay}=require('./relay.cjs')
 const {Selection}=require('./gate.cjs')
-const verge=path.join(process.env.APPDATA,'io.github.clash-verge-rev.clash-verge-rev')
-const logs=path.join(process.env.APPDATA,'PolessVPN','PolessVPN','logs')
+const controller=require('./verge-api.cjs')
+const logs=path.join(process.env.APPDATA||'.','PolessVPN','PolessVPN','logs')
 const statusFile=path.join(__dirname,'status.json')
 const exe=path.join(__dirname,'PolessPanel.exe')
-const curl=path.join(process.env.SystemRoot,'System32','curl.exe')
+const curl=path.join(process.env.SystemRoot||'.','System32','curl.exe')
 const expected=new Set(['PolessVPN',...list.map(v=>v.name)])
-function readApi(){
-  const raw=fs.readFileSync(path.join(verge,'clash-verge.yaml'),'utf8')
-  const pipe=raw.match(/^external-controller-pipe: ['"]?([^\r\n'"]+)/m)?.[1]
-  const secret=raw.match(/^secret: ['"]?([a-f0-9]{64})['"]?\s*$/m)?.[1]
-  if(!pipe?.startsWith('\\\\.\\pipe\\verge-mihomo-sidecar-release-')||!/^[\w-]+$/.test(pipe.split('\\').pop())||!secret)throw Error('verge-inactive')
-  if(!/^mixed-port:\s*17897\s*$/m.test(raw)||!/^mode:\s*rule\s*$/m.test(raw))throw Error('mode')
-  return function query(route,method='GET'){
-    return new Promise((resolve,reject)=>{
-      const req=http.request({socketPath:pipe,path:route,method,agent:false,timeout:1700,headers:{Authorization:'Bearer '+secret}},res=>{
-        let data=''
-        res.setEncoding('utf8').on('data',p=>{
-          if(data.length+p.length>16*1024*1024)req.destroy(Error('unexpected size'));else data+=p
-        }).on('error',reject).on('end',()=>{
-          if(![200,204].includes(res.statusCode))return reject(Error('local request failed'))
-          try{resolve(data?JSON.parse(data):null)}catch{reject(Error('invalid response'))}
-        })
-      })
-      req.once('error',reject);req.once('timeout',()=>req.destroy(Error('timeout')));req.end()
-    })
-  }
-}
+function readApi(){return controller.connect(true)}
 function checkedSelection(p){
-  if(p?.name!=='Poless'||p.type!=='Selector'||p.all?.length!==expected.size||!p.all.every(n=>expected.has(n))||new Set(p.all).size!==expected.size)return ''
+  if(!Array.isArray(p?.all)||p?.name!=='Poless'||p.type!=='Selector'||p.all?.length!==expected.size||!p.all.every(n=>expected.has(n))||new Set(p.all).size!==expected.size)return ''
   return p.now==='PolessVPN'?'FOLLOW':(byName.get(p.now)||'')
 }
 async function selected(){
-  const profile=fs.readFileSync(path.join(verge,'profiles.yaml'),'utf8')
-  if(!/^current: RPolessAI\s*$/m.test(profile))return ''
   return checkedSelection(await readApi()('/proxies/Poless'))
 }
 async function closePrevious(){
@@ -96,10 +75,49 @@ function publish(info){
     fs.writeFileSync(tmp,JSON.stringify(state,null,2)+'\n',{mode:0o600});fs.renameSync(tmp,statusFile)
   }catch{}
 }
+// Keep the 15 s provider timer as a fallback. On sign-in and connection
+// changes, only refresh the managed loopback provider when its state lags.
+// Do not change any group, touch the Poless controller or issue a test URL.
+function localProviderApi(){return readApi()}
+function tunnelUp(){
+  return Object.entries(os.networkInterfaces()).some(([name,ips])=>
+    name.toLowerCase()==='polessvpn' && ips?.some(ip=>!ip.internal))
+}
+function makeRefresh(getApi=localProviderApi,isUp=tunnelUp,now=()=>performance.now()){
+  const route='/providers/proxies/Poless-Local'
+  // The client may rotate its log, and the tunnel can appear before its SOCKS
+  // socket. Continue reconciling after boot even without a log event.
+  let until=now()+10000, next=0, busy=false, previous, lastPut=-Infinity
+  return async function refresh(changed=false){
+    const time=now()
+    let up
+    try{up=isUp()}catch{return false}
+    if(typeof up!=='boolean')return false
+    if(changed||previous!==up){
+      until=time+10000
+      next=time
+      previous=up
+    }
+    if(busy||time<next)return false
+    next=time+(time<until?800:3500)
+    busy=true
+    try{
+      const q=getApi(),data=await q(route)
+      if(data?.name!=='Poless-Local'||data.vehicleType!=='HTTP'||data.proxies?.length!==1)return false
+      const p=data.proxies[0]
+      if(p.name!=='PolessVPN'||!['Reject','Socks5'].includes(p.type))return false
+      if((p.type==='Socks5')===up||isUp()!==up||time-lastPut<750)return false
+      lastPut=time
+      await q(route,'PUT')
+      return true
+    }catch{return false}finally{busy=false}
+  }
+}
 function manager(){
   if(process.argv.length!==3||String(process.ppid)!==process.argv[2])throw Error('Require local relay parent')
   const parent=process.ppid
   const update=clientEvents()
+  const refresh=makeRefresh()
   let relay
   const gate=new Selection({invalidate(){relay?.invalidate()},stillSelected:async code=>await selected()===code,
     publish,panel,locate,closePrevious})
@@ -107,13 +125,19 @@ function manager(){
   function end(){
     gate.lost();relay.close();process.exit(0)
   }
-  let lastSuccess=Date.now()
+  let lastSuccess=Date.now(), hadTunnel
   async function tick(){
     try{
+      const up=tunnelUp()
+      const changed=update()||(hadTunnel!==undefined&&up!==hadTunnel)
+      hadTunnel=up
+      if(changed)gate.clientChange()
+      // A provider that has not initialized may also make selected() fail.
+      // The refresh path has its own active-profile and URL checks.
+      void refresh(changed)
       const code=await selected()
       if(!code)gate.lost()
       else {
-        if(update())gate.clientChange()
         gate.observe(code)
       }
       lastSuccess=Date.now()
@@ -132,4 +156,4 @@ function manager(){
   },700)
 }
 if(require.main===module)manager()
-module.exports={panel,locate,checkedSelection,selected,clientEvents,readApi}
+module.exports={panel,locate,checkedSelection,selected,clientEvents,readApi,makeRefresh,localProviderApi,tunnelUp}
