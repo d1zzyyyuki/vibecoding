@@ -117,9 +117,8 @@ internal static class PolessVerge {
         readyOwner=pid;return true;
     }
     static int ReadPort(){
-        var m=Regex.Match(File.ReadAllText(Config),@"(?m)^mixed-port: (1789[67])\r?$");
-        if(!m.Success)throw new IOException("Unexpected mixed port");
-        return int.Parse(m.Groups[1].Value);
+        try{return BridgePolicy.ReadMixedPort(File.ReadAllText(Config));}
+        catch(InvalidDataException){throw new IOException("Unexpected mixed port");}
     }
     static void Atomic(string path,string before,string after) {
         if(before==after)return;
@@ -198,41 +197,34 @@ internal static class PolessVerge {
         try{if(Running(Guard))StopGuard();}
         catch(Exception ex){Info("Guard handover / "+ex.Message);}
     }
-    static void Fallback(bool standby){
-        // The GUI can exit several seconds before its sidecar releases the ports.
-        // A single 400 ms check used to abandon the Edge endpoint until next login.
-        if(Running(Client)){StopGuardQuietly();Info("Verge is still running.");return;}
+    static HandoverOutcome Fallback(bool standby){
+        // Re-read the currently managed mixed port before handing over: the
+        // Verge UI may have switched 17896 <-> 17897 while this instance ran.
+        // PolessGuard reads the same config.yaml, so both sides then agree.
+        mixed=ReadPort();
         if(!Correct(Guard,BridgePins.Guard))throw new IOException("Guard changed");
-        if(!standby&&!Running(Core)&&OwnNetwork())StopGuard();
-        Exception last=null;
-        DateTime retry=DateTime.MinValue;
         var handover=Stopwatch.StartNew();
-        while(handover.ElapsedMilliseconds<40000){
-            if(Running(Client)){StopGuardQuietly();Info("Verge relaunched during handover.");return;}
-            if(!Running(Core)){
-                try {
-                    if(Ready(BackupCore)){
-                        // Verge can clear WinINET very late. Give its cleanup a
-                        // chance to finish before the final, ownership-checked write.
-                        Thread.Sleep(350);
-                        if(Running(Client)||Running(Core)||!Ready(BackupCore))continue;
-                        if(OwnNetwork()&&(!standby||ProxyWanted())&&UserProxyPoless.GetProxy()!=Target)
-                            UserProxyPoless.Set(3,Target);
-                        Info((standby?"Safe standby / ":"PolessGuard fallback / ")+Target+
-                            (OwnNetwork()?"":" / existing proxy or PAC preserved"));
-                        return;
-                    }
-                    if(DateTime.UtcNow>=retry&&!Running(Guard)){
-                        retry=DateTime.UtcNow.AddSeconds(1);
-                        SetFreePort();
-                        if(Owner(mixed)==0&&Owner(Edge)==0&&!Running(Client)&&!Running(Core))
-                            Run(Guard,standby?"--standby":"").Dispose();
-                    }
-                }catch(IOException e){last=e;}
-            }
-            Thread.Sleep(200);
-        }
-        Info("Handover incomplete. Use Check.cmd. "+(last==null?"":last.Message));
+        var plan=new HandoverPlan{
+            Standby=standby,
+            Now=()=>handover.ElapsedMilliseconds,
+            Sleep=ms=>Thread.Sleep((int)ms),
+            Info=Info,
+            RunningClient=()=>Running(Client),
+            RunningCore=()=>Running(Core),
+            RunningGuard=()=>Running(Guard),
+            ReadyBackup=()=>Ready(BackupCore),
+            OwnNetwork=OwnNetwork,
+            ProxyWanted=ProxyWanted,
+            CurrentProxy=()=>UserProxyPoless.GetProxy(),
+            SetProxy=()=>UserProxyPoless.Set(3,Target),
+            StopGuard=StopGuard,
+            StartGuard=()=>Run(Guard,standby?"--standby":"").Dispose(),
+            SetFreePort=SetFreePort,
+            OwnerMixed=()=>Owner(mixed),
+            OwnerEdge=()=>Owner(Edge),
+            Port=()=>mixed
+        };
+        return plan.Run();
     }
     static void CheckProfile(){
         string profiles=File.ReadAllText(Path.Combine(Home,"profiles.yaml"));
@@ -356,7 +348,7 @@ internal static class PolessVerge {
             }
             try {
                 mixed=ReadPort();
-                if(args.Length==1&&args[0]=="--fallback"){Fallback(false);return Ready(BackupCore)?0:1;}
+                if(args.Length==1&&args[0]=="--fallback"){return HandoverPolicy.ExitCode(Fallback(false));}
                 if(!OwnNetwork()){Info("Another proxy or PAC is enabled. No changes.");return 3;}
                 CheckPrograms();
                 EnsureSubscription();
@@ -371,13 +363,14 @@ internal static class PolessVerge {
                     Info("Starting Clash Verge Rev");
                     app=Run(Client,"");
                 }
+                HandoverOutcome outcome=HandoverOutcome.Takeover;
                 do {
                     using(app)Supervise(app,show);
                     show=false;
-                    Fallback(true);
+                    outcome=Fallback(true);
                     app=Find(Client);
                 } while(app!=null);
-                return 0;
+                return HandoverPolicy.ExitCode(outcome);
             }catch(Exception ex){
                 if(mixed!=0&&!Running(Client))try{Fallback(true);}catch{}
                 Info("Check startup / "+ex.GetType().Name+": "+ex.Message);

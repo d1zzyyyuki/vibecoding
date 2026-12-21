@@ -19,6 +19,13 @@ internal static class BridgePolicy {
         return port > 0 && port <= 65535 && port != 1053 && port != Dns &&
             (port < Edge || port > Region);
     }
+    internal static int ReadMixedPort(string config) {
+        if (String.IsNullOrEmpty(config) || Regex.Matches(config, @"(?m)^mixed-port:").Count != 1)
+            throw new InvalidDataException("Unexpected mixed port");
+        var match = Regex.Match(config, @"(?m)^mixed-port: (1789[67])\r?$");
+        if (!match.Success) throw new InvalidDataException("Unexpected mixed port");
+        return Int32.Parse(match.Groups[1].Value);
+    }
     internal static bool ManagedProxy(int enabled, string server, string pac) {
         if (!String.IsNullOrWhiteSpace(pac)) return false;
         return enabled == 0 || (enabled == 1 && Regex.IsMatch(server ?? "",

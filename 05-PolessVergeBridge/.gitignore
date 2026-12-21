@@ -38,6 +38,7 @@
 !/windows/
 !/windows/BridgePolicy.cs
 !/windows/BridgeProbe.cs
+!/windows/BridgeHandover.cs
 !/windows/Check.ps1
 !/windows/Edge-Google-Check.cmd
 !/windows/Follow.cjs

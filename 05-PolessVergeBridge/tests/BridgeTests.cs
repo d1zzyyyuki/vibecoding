@@ -97,6 +97,92 @@ internal static class BridgeTests {
             Check(task.Wait(3500),"loopback origin completed");
         }finally{s.Stop();}
     }
+    sealed class HandoverFixture {
+        internal bool client,core,guard,ready=false,network=true,wanted=true,stopFails=false,switchPort=false;
+        internal string proxy="";
+        internal int port=17896,mixedOwner=0,edgeOwner=0;
+        internal long clock=0,readyAt=-1,clientAt=-1,coreUntil=-1;
+        internal int sets=0,stops=0,starts=0,freed=0;
+        internal string info="";
+        internal HandoverPlan Make(bool standby=true){
+            return new HandoverPlan{
+                Standby=standby,
+                RunningClient=()=>client||(clientAt>=0&&clock>=clientAt),
+                RunningCore=()=>core||(coreUntil>=0&&clock<coreUntil),
+                RunningGuard=()=>guard,
+                ReadyBackup=()=>ready||(guard&&readyAt>=0&&clock>=readyAt),
+                OwnNetwork=()=>network,
+                ProxyWanted=()=>wanted,
+                CurrentProxy=()=>proxy,
+                SetProxy=()=>{sets++;proxy="127.0.0.1:"+port;},
+                StopGuard=()=>{stops++;if(stopFails)throw new IOException("guard stop");guard=false;},
+                StartGuard=()=>{starts++;guard=true;readyAt=clock+1000;},
+                SetFreePort=()=>{freed++;if(switchPort)port=port==17896?17897:17896;},
+                OwnerMixed=()=>mixedOwner,
+                OwnerEdge=()=>edgeOwner,
+                Port=()=>port,
+                Now=()=>clock,
+                Sleep=ms=>clock+=ms,
+                Info=s=>info=s
+            };
+        }
+    }
+    static void HandoverChecks(){
+        var a=new HandoverFixture();
+        Check(a.Make().Run()==HandoverOutcome.Takeover,"handover takeover");
+        Check(a.sets==1&&a.proxy=="127.0.0.1:17896","handover sets managed proxy");
+        Check(a.starts==1&&a.freed==1,"handover starts guard once");
+        Check(HandoverPolicy.ExitCode(HandoverOutcome.Takeover)==0,"takeover exit zero");
+
+        var sw=new HandoverFixture();sw.switchPort=true;
+        Check(sw.Make().Run()==HandoverOutcome.Takeover,"handover 17897 takeover");
+        Check(sw.port==17897&&sw.proxy=="127.0.0.1:17897","handover follows switched port");
+        Check(sw.starts==1&&sw.sets==1,"handover switch starts and sets once");
+
+        var t=new HandoverFixture();t.core=true;t.ready=true;
+        Check(t.Make().Run()==HandoverOutcome.Timeout,"handover timeout");
+        Check(t.clock==40000,"handover timeout boundary");
+        Check(HandoverPolicy.ExitCode(HandoverOutcome.Timeout)==12,"timeout exit nonzero");
+        Check(t.sets==0&&t.starts==0,"timeout makes no changes");
+
+        var near=new HandoverFixture();near.coreUntil=37000;
+        Check(near.Make().Run()==HandoverOutcome.Takeover,"handover just before limit");
+        Check(near.clock>37000&&near.clock<40000,"handover near-limit time");
+
+        var sf=new HandoverFixture();sf.guard=true;sf.stopFails=true;
+        Check(sf.Make().Run()==HandoverOutcome.StopFailed,"stale guard stop failure");
+        Check(sf.stops==1&&sf.starts==0&&sf.sets==0,"stop failure leaves state alone");
+        Check(HandoverPolicy.ExitCode(HandoverOutcome.StopFailed)==13,"stop failure exit nonzero");
+
+        var ss=new HandoverFixture();ss.guard=true;
+        Check(ss.Make().Run()==HandoverOutcome.Takeover,"stale guard stop then takeover");
+        Check(ss.stops==1&&ss.starts==1,"stale guard replaced once");
+
+        var r=new HandoverFixture();r.client=true;
+        Check(r.Make().Run()==HandoverOutcome.Reopened,"reopen detected at start");
+        Check(r.sets==0&&r.starts==0&&HandoverPolicy.ExitCode(HandoverOutcome.Reopened)==10,"reopen leaves state");
+
+        var r2=new HandoverFixture();r2.core=true;r2.clientAt=2000;
+        Check(r2.Make().Run()==HandoverOutcome.Reopened,"reopen detected during handover");
+        Check(r2.clock==2000&&r2.starts==0,"reopen during handover boundary");
+
+        var pac=new HandoverFixture();pac.network=false;pac.ready=true;
+        Check(pac.Make().Run()==HandoverOutcome.Preserved,"PAC preserved");
+        Check(pac.sets==0&&pac.starts==0&&HandoverPolicy.ExitCode(HandoverOutcome.Preserved)==11,"PAC/no writes");
+
+        var nw=new HandoverFixture();nw.wanted=false;
+        Check(nw.Make().Run()==HandoverOutcome.Takeover,"proxy not wanted takeover");
+        Check(nw.sets==0&&nw.starts==1,"proxy not wanted skips write");
+
+        Check(BridgePolicy.ReadMixedPort("mixed-port: 17896\r\n")==17896,"mixed port 17896");
+        Check(BridgePolicy.ReadMixedPort("mixed-port: 17897\n")==17897,"mixed port 17897");
+        bool bad=false;
+        try{BridgePolicy.ReadMixedPort("mixed-port: 17895\n");}catch(InvalidDataException){bad=true;}
+        Check(bad,"mixed port rejects 17895");
+        bad=false;
+        try{BridgePolicy.ReadMixedPort("mixed-port: 17896\nmixed-port: 17897\n");}catch(InvalidDataException){bad=true;}
+        Check(bad,"mixed port rejects duplicates");
+    }
     public static int Main(string[] args){
         try{
             foreach(int p in new[]{0,-1,65536,1053,17895,17896,17897,17898,17899,17900,17953})
@@ -150,6 +236,7 @@ internal static class BridgeTests {
             Socks(new byte[]{5,1,0,1,127,0,0,1,0,0},true,false);
             Socks(new byte[]{5,0,0,1,0,0,0},false,false);
             Probe(true);Probe(false);
+            HandoverChecks();
             foreach(string file in args){
                 string safe=File.ReadAllText(file);
                 Check(BridgePolicy.ValidStandby(safe),"offline profile");

@@ -79,8 +79,8 @@ internal static class BridgePins {
 }
 "@
 [IO.File]::WriteAllText("$out\BridgePins.g.cs",$pins,$utf8)
-Invoke-BridgeCompile 'PolessVerge' @($policy,$probe,$profiles,"$out\BridgePins.g.cs","$win\PolessVerge.cs","$win\UserProxyPoless.cs")
-Invoke-BridgeCompile 'BridgeTests' @($policy,$probe,$subscription,"$root\tests\BridgeTests.cs") 'exe' -IsTest
+Invoke-BridgeCompile 'PolessVerge' @($policy,$probe,$profiles,"$out\BridgePins.g.cs","$win\BridgeHandover.cs","$win\PolessVerge.cs","$win\UserProxyPoless.cs")
+Invoke-BridgeCompile 'BridgeTests' @($policy,$probe,$subscription,"$win\BridgeHandover.cs","$root\tests\BridgeTests.cs") 'exe' -IsTest
 if ($local) {
     & "$out\BridgeTests.exe" "$out\profiles\safe-direct.yaml" "$out\profiles\LSafeLocal.yaml"
 } else {
