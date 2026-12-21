@@ -6,8 +6,8 @@
 
 | 检查 | 结果 |
 | --- | --- |
-| `node --test "tests/*.test.cjs"` | 47 项，涵盖地区目录、手选和冷启动、状态过期、模拟地区转发、提供器晚就绪、控制管道与订阅边界、DNS、Edge 数据还原和源码包检查 |
-| `tools/Build.ps1` | 5 个 Windows 组件编译成功，检查版均以 64 退出。独立测试入口通过 141 项断言，包括两次回环 CONNECT 对照、SOCKS 分片与短包、HTTP 响应、启动策略与退出交接状态机 |
+| `node --test "tests/*.test.cjs"` | 53 项，涵盖地区目录、手选和冷启动、状态过期、模拟地区转发、提供器晚就绪、控制管道与订阅边界、DNS、Edge 数据还原和源码包检查 |
+| `tools/Build.ps1` | 5 个 Windows 组件编译成功，检查版均以 64 退出。独立测试入口通过 150 项断言，包括两次回环 CONNECT 对照、SOCKS 分片与短包、HTTP 响应、启动策略与退出交接状态机 |
 | 指定固定版本的本地模板 | 两份输入与 5 份生成结果的摘要匹配，编译及 114 项断言通过。模板和产物均不随包提供 |
 | 源码目录检查 | 使用明确的允许清单。测试会注入虚构凭据、未知文件和构建目录，确认严格检查会拒绝它们 |
 
@@ -32,6 +32,15 @@
 - `Follow.cjs` 仍兼容旧无参数启动器：无参数现在只读并明确提示改为 `--apply`，不会静默修改。
 - 对照 PR #2 补回：关闭旧连接后复查 `stillSelected`、Socks5 节点必须 `udp:false`、启动校验 `allow-lan/ipv6`、Edge User Data 缺失时优雅报错（新增一项 Node 测试）。
 - 仍只做离线/模拟验证；没有真实登录、断网、真实地区切换、真实退出 Verge 或真实系统代理变更。
+
+## 第三轮复核（针对 2d78127，2026-12-22）
+
+- 复核发现：手选地区约 60 秒到期时 `reset` 立即关闭已批准的长连接；Edge NetLog 同源同类型的 BEGIN/END 被算成 unknown，缺归属的 `DNS_TRANSACTION` 开始事件被当作 clean；交接在 39.8 秒就绪后睡 350ms 仍写代理并返回成功，写入未生效只读了一次；同名同长度日志被替换检测不到；Follow 的默认参数先读用户配置，`--help` / 未知参数 / 无配置 `--check` 输出异常堆栈。
+- 修复：`gate` 在确认到期前 20 秒（`renewLead` 可注入）提前只读续验；及时成功不重置、不 invalidate 现有连接；续验失败、到期仍未确认、地区不匹配、日志缺口或断线时仍 invalidate + blocked。新增真实回环长连接 + 假时钟测试覆盖跨两个续验周期、迟到结果拒绝、mismatch / clientChange 断连；默认 FOLLOW 不探测外网、不重复点击。
+- Edge NetLog 按同 source + 同 type 的 BEGIN/END 配对，END 继承 host 不再额外记 unknown；缺 host 的 `DNS_TRANSACTION` 记 `insufficient`；无归属开始事件不再报 clean。
+- `BridgeHandover`：稳定等待后先复查截止时间；写代理后 1 秒内限时回读，区分 Takeover / Preserved / WriteFailed / Timeout；新增 `WriteFailed`（退出码 14）。新增 9 项 BridgeTests 断言（141 → 150）。
+- `clientEvents`：比对文件身份与上次偏移前 64 字节 SHA-256；同名同长度替换、截断再增长均报 gap 并从头重读。Follow：先解析参数，`--help` / 非法参数不碰配置，控制器延迟到 try 内创建，缺配置只输出友好提示无堆栈。
+- 第三轮结果：Node **53** 项（47 → 53），严格审计 **50** 个文件，`tools\Build.ps1` 5 个组件 + BridgeTests 编译、**150** 项断言、5×64。6 项新增 Node 测试在 `2d78127` 旧源码上 47 pass / 6 fail，修复后全过。仍为离线/模拟，未做真实登录、断网、切地区或系统代理变更。
 
 ## 现有部署的在线验证
 
