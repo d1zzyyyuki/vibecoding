@@ -6,8 +6,8 @@
 
 | 检查 | 结果 |
 | --- | --- |
-| `node --test "tests/*.test.cjs"` | 45 项，涵盖地区目录、手选和冷启动、状态过期、模拟地区转发、提供器晚就绪、控制管道与订阅边界、DNS、Edge 数据还原和源码包检查 |
-| `tools/Build.ps1` | 5 个 Windows 组件编译成功，检查版均以 64 退出。独立测试入口通过 136 项断言，包括两次回环 CONNECT 对照、SOCKS 分片与短包、HTTP 响应、启动策略与退出交接状态机 |
+| `node --test "tests/*.test.cjs"` | 47 项，涵盖地区目录、手选和冷启动、状态过期、模拟地区转发、提供器晚就绪、控制管道与订阅边界、DNS、Edge 数据还原和源码包检查 |
+| `tools/Build.ps1` | 5 个 Windows 组件编译成功，检查版均以 64 退出。独立测试入口通过 141 项断言，包括两次回环 CONNECT 对照、SOCKS 分片与短包、HTTP 响应、启动策略与退出交接状态机 |
 | 指定固定版本的本地模板 | 两份输入与 5 份生成结果的摘要匹配，编译及 114 项断言通过。模板和产物均不随包提供 |
 | 源码目录检查 | 使用明确的允许清单。测试会注入虚构凭据、未知文件和构建目录，确认严格检查会拒绝它们 |
 
@@ -27,9 +27,10 @@
 ## 第二轮复核（针对 7cc7b85，2026-12-22）
 
 - 复核发现：`Follow.cjs` 忽略参数（`--check`、拼错参数都会写两次 PUT）；日志增量超过 1 MiB 或超长未结束行会漏事件；同一选择器轮询会无限延长旧出口确认；Edge 的 `HOST_RESOLVER_SYSTEM_TASK` 无 params 时靠同一 source 的 `HOST_RESOLVER_MANAGER_JOB` 才能识别，旧正则还会把 `www.google.com.example` 误算；普通退出在 40 秒交接超时后仍返回 0。
-- 修复后：Node **45** 项（36 → 45），严格审计 **50** 个文件，manifest SHA-256 `6193f2b868d467bc31d50e889bf1a89789996f97ce4b2aa1c2bede48883498b1`；`tools\Build.ps1` 5 个组件 + BridgeTests 编译，**136** 项断言，5 个检查版均返回 64。全部在未构建的干净源码目录复跑通过。
+- 修复后：Node **47** 项（36 → 47），严格审计 **50** 个文件，manifest SHA-256 `bbc4d56fd2d2ce9d9aa4cb365dd4c0171e760aeb524e8faeb279a7e9678b11f2`；`tools\Build.ps1` 5 个组件 + BridgeTests 编译，**141** 项断言，5 个检查版均返回 64。全部在未构建的干净源码目录复跑通过。
 - 新增 `windows/BridgeHandover.cs`：以可注入的进程/端口/假时钟状态机测试 17896↔17897 切换、40 秒超时与临界前成功、旧 Guard 停止失败、用户重开、PAC/其他代理保留、ProxyWanted=false 不写代理。
 - `Follow.cjs` 仍兼容旧无参数启动器：无参数现在只读并明确提示改为 `--apply`，不会静默修改。
+- 对照 PR #2 补回：关闭旧连接后复查 `stillSelected`、Socks5 节点必须 `udp:false`、启动校验 `allow-lan/ipv6`、Edge User Data 缺失时优雅报错（新增一项 Node 测试）。
 - 仍只做离线/模拟验证；没有真实登录、断网、真实地区切换、真实退出 Verge 或真实系统代理变更。
 
 ## 现有部署的在线验证
