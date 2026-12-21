@@ -75,7 +75,10 @@ class Selection {
     try{
       this.emit(canClick?'switching':'checking')
       if(!(await this.io.stillSelected(code))||!valid())return fail('selection-changed')
-      if(canClick&&this.io.closePrevious)await this.io.closePrevious()
+      if(canClick&&this.io.closePrevious){
+        await this.io.closePrevious()
+        if(!valid()||!(await this.io.stillSelected(code)))return fail('selection-changed')
+      }
       if(!valid())return fail('not-current')
       if(canClick)this.pendingClick=false
       const p=await this.io.panel(code,canClick)

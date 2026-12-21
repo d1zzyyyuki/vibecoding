@@ -26,6 +26,13 @@ internal static class BridgePolicy {
         if (!match.Success) throw new InvalidDataException("Unexpected mixed port");
         return Int32.Parse(match.Groups[1].Value);
     }
+    internal static bool ValidMainConfig(string settings, int mixed) {
+        if (!Regex.IsMatch(settings ?? "", @"(?m)^mode:\s*rule\s*$") ||
+            !Regex.IsMatch(settings, @"(?m)^port: 17895\r?$") ||
+            !Regex.IsMatch(settings, @"(?m)^allow-lan: false\r?$") ||
+            !Regex.IsMatch(settings, @"(?m)^ipv6: false\r?$")) return false;
+        try { return ReadMixedPort(settings) == mixed; } catch (InvalidDataException) { return false; }
+    }
     internal static bool ManagedProxy(int enabled, string server, string pac) {
         if (!String.IsNullOrWhiteSpace(pac)) return false;
         return enabled == 0 || (enabled == 1 && Regex.IsMatch(server ?? "",

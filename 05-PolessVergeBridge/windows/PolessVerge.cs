@@ -241,8 +241,7 @@ internal static class PolessVerge {
             throw new IOException("Safe profile changed");
         string settings=File.ReadAllText(Path.Combine(Home,"config.yaml"));
         string optText=File.ReadAllText(Settings);
-        if(ReadPort()!=mixed||!Regex.IsMatch(settings,@"(?m)^mode:\s*rule\s*$")||
-            !Regex.IsMatch(settings,@"(?m)^port: 17895\r?$")||
+        if(!BridgePolicy.ValidMainConfig(settings,mixed)||
             !Regex.IsMatch(optText,@"(?m)^verge_port: 17895\r?$")||
             !Regex.IsMatch(optText,@"(?m)^verge_mixed_port: "+mixed+@"\r?$")||
             !Regex.IsMatch(optText,@"(?m)^verge_http_enabled: true\r?$"))throw new IOException("Check loopback ports or mode");

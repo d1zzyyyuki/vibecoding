@@ -182,6 +182,12 @@ internal static class BridgeTests {
         bad=false;
         try{BridgePolicy.ReadMixedPort("mixed-port: 17896\nmixed-port: 17897\n");}catch(InvalidDataException){bad=true;}
         Check(bad,"mixed port rejects duplicates");
+        const string mainCfg="mixed-port: 17896\r\nmode: rule\r\nport: 17895\r\nallow-lan: false\r\nipv6: false\r\n";
+        Check(BridgePolicy.ValidMainConfig(mainCfg,17896),"main config valid");
+        Check(!BridgePolicy.ValidMainConfig(mainCfg.Replace("allow-lan: false","allow-lan: true"),17896),"main config rejects LAN");
+        Check(!BridgePolicy.ValidMainConfig(mainCfg.Replace("ipv6: false","ipv6: true"),17896),"main config rejects IPv6");
+        Check(!BridgePolicy.ValidMainConfig(mainCfg,17897),"main config port mismatch");
+        Check(!BridgePolicy.ValidMainConfig(mainCfg.Replace("mode: rule","mode: global"),17896),"main config mode");
     }
     public static int Main(string[] args){
         try{

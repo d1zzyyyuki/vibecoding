@@ -3,13 +3,12 @@
 // Read-only by default. --apply is the only mode that switches back to follow
 // and refreshes the local provider.
 const fs=require('node:fs'),path=require('node:path')
-const {localProviderApi,checkedSelection}=require(fs.existsSync(path.join(__dirname,'Regions','bridge.cjs'))
+const {localProviderApi,checkedSelection,localNode}=require(fs.existsSync(path.join(__dirname,'Regions','bridge.cjs'))
   ?'./Regions/bridge.cjs':'../regions/bridge.cjs')
 const route='/providers/proxies/Poless-Local'
 const usage='node Follow.cjs [--check | --apply]  (no argument = --check)'
 function oneProvider(p){
-  return p?.name==='Poless-Local'&&p.vehicleType==='HTTP'&&p.proxies?.length===1&&
-    p.proxies[0].name==='PolessVPN'&&['Reject','Socks5'].includes(p.proxies[0].type)
+  return localNode(p)!==''
 }
 function singleFollow(s){
   return s?.name==='Poless'&&s.type==='Selector'&&s.now==='PolessVPN'&&

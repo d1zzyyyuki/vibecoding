@@ -24,7 +24,7 @@ const config=['port: 17895','mixed-port: 17896','mode: rule','allow-lan: false',
   'proxy-providers:','  Poless-Local:','    type: http','    url: '+local+'nodes.yaml',
   '    path: ./proxy_providers/poless-local.yaml','    proxy: DIRECT','    interval: 15',''
 ].join('\n')
-const provider=type=>({name:'Poless-Local',vehicleType:'HTTP',proxies:[{name:'PolessVPN',type}]})
+const provider=type=>({name:'Poless-Local',vehicleType:'HTTP',proxies:[{name:'PolessVPN',type,...(type==='Socks5'?{udp:false}:{})}]})
 const group=(now='PolessVPN')=>({name:'Poless',type:'Selector',all:['PolessVPN',...list.map(x=>x.name)],now})
 function refreshFixture(){
   const a={time:0,tunnel:false,ready:false,type:'Reject',reads:0,writes:0}
@@ -67,6 +67,7 @@ test('refresh continues after warmup and is throttled under repeated notificatio
 test('controller failures, unrecognized provider and missing tunnel state cause no mutation',async()=>{
   for(const value of [null,{}, {...provider('Reject'),vehicleType:'File'},
     {...provider('Reject'),name:'Another'},provider('Direct'),
+    {...provider('Socks5'),proxies:[{name:'PolessVPN',type:'Socks5',udp:true}]},
     {...provider('Reject'),proxies:[{name:'Other',type:'Reject'}]},
     {...provider('Reject'),proxies:Array(2).fill(provider('Reject').proxies[0])}]){
     let writes=0
@@ -244,6 +245,9 @@ test('manual follow checks the provider before changing anything and rechecks se
   x.p.vehicleType='File'
   await assert.rejects(follow(x.ask))
   assert.deepEqual(x.calls,[])
+  const u=fixture(list[1].name);u.p.proxies[0].udp=true
+  await assert.rejects(follow(u.ask))
+  assert.deepEqual(u.calls,[])
   const y=fixture(list[1].name)
   let reads=0
   assert.equal(await follow((route,method)=>{
@@ -357,6 +361,18 @@ test('a client event during the panel call never clicks a second time',async()=>
   gate.due=0;gate.observe('SG');await tick()
   assert.equal(gate.allows('SG'),true)
   assert.equal(clicks,1)
+})
+test('closing previous connections cannot authorize a superseded click',async()=>{
+  let still=true,clicks=0
+  const gate=new Selection({debounce:0,publish(){},invalidate(){},stillSelected:async()=>still,
+    closePrevious:async()=>{still=false},
+    panel:async(code,click)=>{if(click)clicks++;return {current:'JP'}},
+    locate:async()=>'JP'})
+  gate.observe('JP');gate.observe('JP');await tick()
+  assert.equal(gate.allows('JP'),true)
+  gate.observe('SG');gate.observe('SG');await tick()
+  assert.equal(clicks,0)
+  assert.equal(gate.allows('SG'),false)
 })
 test('unchanged selector polling cannot extend an old egress confirmation',async()=>{
   let now=1_000_000,geo='JP',checks=0
@@ -489,4 +505,13 @@ test('an explicit proxy aborts apply across all profiles and later edits survive
   fs.writeFileSync(file,JSON.stringify(custom))
   b.run('restore')
   assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')).proxy,{mode:'system'})
+})
+test('Edge settings reports a missing profile directory without an uncaught stack trace',t=>{
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'poless-edge-missing-'))
+  t.after(()=>fs.rmSync(home,{recursive:true,force:true,maxRetries:5,retryDelay:100}))
+  const r=spawnSync(process.execPath,[path.join(__dirname,'..','windows','edge-settings.cjs'),'check','--test'],
+    {encoding:'utf8',windowsHide:true,env:{...process.env,LOCALAPPDATA:home}})
+  assert.equal(r.status,1)
+  assert.match(r.stderr,/No supported Edge profiles found/)
+  assert.doesNotMatch(r.stderr,/\n\s+at /)
 })

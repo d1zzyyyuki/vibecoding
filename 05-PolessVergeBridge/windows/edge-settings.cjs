@@ -8,8 +8,11 @@ if (!['plan','apply','restore','check'].includes(mode)) throw Error('Choose plan
 const root=path.join(process.env.LOCALAPPDATA,'ClashAIGuard-Poless')
 const data=pilot?path.join(root,'tests','edge-rehearsal'):path.join(process.env.LOCALAPPDATA,'Microsoft','Edge','User Data')
 const backup=pilot?path.join(root,'tests','rehearsal-fields.json'):path.join(root,'backup','edge-fields.json')
-const profileNames=fs.readdirSync(data).filter(name=>/^(?:Default|Profile [1-9][0-9]*)$/.test(name)&&
- fs.existsSync(path.join(data,name,'Preferences'))).sort()
+let profileNames=[]
+try{
+ profileNames=fs.readdirSync(data).filter(name=>/^(?:Default|Profile [1-9][0-9]*)$/.test(name)&&
+  fs.existsSync(path.join(data,name,'Preferences'))).sort()
+}catch{}
 const quic='enable-quic@2'
 const legacyProxy={mode:'fixed_servers',server:'http://127.0.0.1:17897',bypass_list:'localhost;127.0.0.1;[::1]'}
 const guardProxy={...legacyProxy,server:'http://127.0.0.1:17895'}

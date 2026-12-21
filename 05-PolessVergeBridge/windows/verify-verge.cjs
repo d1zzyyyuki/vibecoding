@@ -69,8 +69,10 @@ async function status(){
   const local=fs.readFileSync(path.join(bridge,'Poless-Clash.yaml'),'utf8').trim().replace(/\r/g,'')
   const dnsConfigured=/^  listen: 127\.0\.0\.1:17953\r?$/m.test(raw)
   const active=controller.localSource(remote)
+  const managedNode=published?.proxies?.[0]
   const managedProvider=controller.localProvider(raw)&&published?.vehicleType==='HTTP'&&
-    published.proxies?.length===1&&published.proxies[0].name==='PolessVPN'
+    published.proxies?.length===1&&managedNode?.name==='PolessVPN'&&
+    (managedNode.type==='Reject'||(managedNode.type==='Socks5'&&managedNode.udp===false))
   const probes=active&&dnsConfigured&&/^  enhanced-mode: fake-ip\r?$/m.test(raw)
     ?await dns.probe():{port:dns.port,udp:false,tcp:false}
   const settings=read('verge.yaml')

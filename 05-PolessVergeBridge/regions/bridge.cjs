@@ -16,6 +16,14 @@ function checkedSelection(p){
   if(!Array.isArray(p?.all)||p?.name!=='Poless'||p.type!=='Selector'||p.all?.length!==expected.size||!p.all.every(n=>expected.has(n))||new Set(p.all).size!==expected.size)return ''
   return p.now==='PolessVPN'?'FOLLOW':(byName.get(p.now)||'')
 }
+function localNode(p){
+  if(p?.name!=='Poless-Local'||p.vehicleType!=='HTTP'||p.proxies?.length!==1)return ''
+  const n=p.proxies[0]
+  if(n?.name!=='PolessVPN')return ''
+  if(n.type==='Reject')return 'Reject'
+  if(n.type==='Socks5'&&n.udp===false)return 'Socks5'
+  return ''
+}
 async function selected(){
   return checkedSelection(await readApi()('/proxies/Poless'))
 }
@@ -129,10 +137,9 @@ function makeRefresh(getApi=localProviderApi,isUp=tunnelUp,now=()=>performance.n
     busy=true
     try{
       const q=getApi(),data=await q(route)
-      if(data?.name!=='Poless-Local'||data.vehicleType!=='HTTP'||data.proxies?.length!==1)return false
-      const p=data.proxies[0]
-      if(p.name!=='PolessVPN'||!['Reject','Socks5'].includes(p.type))return false
-      if((p.type==='Socks5')===up||isUp()!==up||time-lastPut<750)return false
+      const kind=localNode(data)
+      if(!kind)return false
+      if((kind==='Socks5')===up||isUp()!==up||time-lastPut<750)return false
       lastPut=time
       await q(route,'PUT')
       return true
@@ -191,4 +198,4 @@ function manager(){
   },700)
 }
 if(require.main===module)manager()
-module.exports={panel,locate,checkedSelection,selected,clientEvents,readApi,makeRefresh,localProviderApi,tunnelUp}
+module.exports={panel,locate,checkedSelection,localNode,selected,clientEvents,readApi,makeRefresh,localProviderApi,tunnelUp}
