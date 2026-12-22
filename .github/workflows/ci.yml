@@ -24,22 +24,33 @@ jobs:
           python-version: "3.12"
       - name: Install Python dependencies
         run: python -m pip install -r 01-ArchivePasswordFinder/requirements.txt
-      - name: Download hashcat runtime
+      - name: Download hashcat runtime (optional)
         continue-on-error: true
         run: python 01-ArchivePasswordFinder/tools/get_hashcat.py
-      - name: Install MinGW for mock CUDA driver
+      - name: Install MinGW for mock CUDA driver (optional)
         continue-on-error: true
         run: choco install mingw -y --no-progress
       - name: Put MinGW on PATH
         shell: pwsh
         run: '"C:\ProgramData\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8'
-      - name: Run Python tests
+      # 每个测试单独一步。GitHub 的 PowerShell 包装只在步骤末尾检查最后一条
+      # 原生命令的 $LASTEXITCODE；多条命令共用一个步骤时，前序失败会被后面的成功掩盖。
+      - name: Run Python smoke tests
         working-directory: 01-ArchivePasswordFinder
-        run: |
-          python tests/test_smoke.py
-          python tests/test_capability.py
-          python tests/test_cuda.py
-          python tests/test_hashcat.py
+        run: python tests/test_smoke.py
+      # 前一个测试失败时仍继续运行其余测试，保留原来四项都执行的行为。
+      - name: Run Python capability tests
+        if: ${{ !cancelled() }}
+        working-directory: 01-ArchivePasswordFinder
+        run: python tests/test_capability.py
+      - name: Run Python CUDA tests
+        if: ${{ !cancelled() }}
+        working-directory: 01-ArchivePasswordFinder
+        run: python tests/test_cuda.py
+      - name: Run Python hashcat tests
+        if: ${{ !cancelled() }}
+        working-directory: 01-ArchivePasswordFinder
+        run: python tests/test_hashcat.py
 
   project02:
     name: 02 DiskManager
