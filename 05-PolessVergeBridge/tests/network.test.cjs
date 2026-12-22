@@ -246,3 +246,29 @@ test('a renewal mismatch or a client-change event cuts established region connec
   gate2.clientChange();await wait(10)
   assert.equal(gate2.allows('JP'),false);assert.equal(second.relay.count(),0)
 })
+
+test('a renewal resolving after the deadline but before the next poll cannot keep a session',async t=>{
+  let now=0,finish,relayRef
+  const gate=new Selection({now:()=>now,debounce:0,retryDelay:0,confirmEvery:6000,renewLead:2000,
+    publish(){},invalidate(){relayRef?.invalidate()},stillSelected:async()=>true,
+    panel:async()=>({current:'JP'}),locate:async()=>now===0?'JP':new Promise(r=>{finish=r})})
+  gate.observe('JP');gate.observe('JP');await tick()
+  const {relay}=await stableLab(t,gate);relayRef=relay
+  for(const ms of [2000,4000,5900]){now=ms;gate.observe('JP');await tick()}
+  assert.equal(gate.phase,'verifying')
+  assert.equal(relay.count(),1)
+  now=6001;finish('JP');await tick()
+  assert.equal(gate.allows('JP'),false)
+  assert.equal(relay.count(),0)
+})
+test('a confirmed different exit revokes established traffic before any retry',async t=>{
+  let now=0,relayRef
+  const gate=new Selection({now:()=>now,debounce:0,retryDelay:100,confirmEvery:6000,renewLead:2000,
+    publish(){},invalidate(){relayRef?.invalidate()},stillSelected:async()=>true,
+    panel:async()=>({current:'JP'}),locate:async n=>now===0||n>0?'JP':'SG'})
+  gate.observe('JP');gate.observe('JP');await tick()
+  const {relay}=await stableLab(t,gate);relayRef=relay
+  for(const ms of [2000,4000]){now=ms;gate.observe('JP');await tick()}
+  assert.equal(gate.allows('JP'),false)
+  assert.equal(relay.count(),0)
+})

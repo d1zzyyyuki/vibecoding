@@ -80,9 +80,13 @@ class Selection {
     const renewal=this.phase==='ready'
     this.renewing=renewal
     const ticket=this.id,code=this.target
-    const valid=()=>{const now=this.time();return ticket===this.id&&this.target===code&&now>=this.last&&now-this.last<this.lifetime}
+    // A renewal can resolve after expiry but before observe() runs again.
+    const deadline=renewal?this.confirmed+this.confirmEvery:Infinity
+    const valid=(now=this.time())=>ticket===this.id&&this.target===code&&
+      now>=this.last&&now-this.last<this.lifetime&&now<deadline
     const fail=reason=>{
       if(ticket!==this.id)return
+      if(renewal&&this.time()>=deadline)reason='verification-expired'
       if(this.renewing)this.io.invalidate()
       this.renewing=false
       if(this.retry<3){this.nextRetry=this.time()+[5000,14000,43000][this.retry];this.retry++}
@@ -110,12 +114,17 @@ class Selection {
         if(!valid())return fail('not-current')
         this.geo=byCode.has(observed)?observed:''
         if(observed===code)break
+        // The initial switch may still be settling. During renewal a known
+        // different exit must revoke existing traffic before retrying.
+        if(renewal&&/^[A-Z]{2}$/.test(observed))return fail('egress-mismatch')
       }
       if(this.geo!==code)return fail(this.geo?'egress-mismatch':'egress-unavailable')
-      if(!(await this.io.stillSelected(code))||!valid())return fail('selection-changed')
+      if(!(await this.io.stillSelected(code)))return fail('selection-changed')
+      const checkedAt=this.time()
+      if(!valid(checkedAt))return fail('selection-changed')
       this.retry=0;this.nextRetry=0
       this.renewing=false
-      this.confirmed=this.time()
+      this.confirmed=checkedAt
       this.emit('ready')
     }catch{fail('adapter-unavailable')}
     finally{this.busy=false}
