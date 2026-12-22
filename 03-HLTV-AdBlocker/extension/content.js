@@ -136,6 +136,7 @@
     var TEXT_SKIP = [
         ".hltv-zh-translation",
         "[data-hltv-zh]",
+        "[data-hltv-zh-ui]",
         "[data-hl-ad]",
         ".forum-middle",
         ".thread-message-text",
@@ -166,6 +167,7 @@
     var CLIMB_STOP = [
         "main",
         "article",
+        "[data-hltv-zh-ui]",
         ".logoCon",
         ".match-page",
         ".contentCol",
