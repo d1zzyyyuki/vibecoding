@@ -57,6 +57,13 @@ jobs:
           $exe = "02-DiskManager/tests/DiskManager.Tests/bin/Release/net8.0/DiskManager.Tests.exe"
           & $exe
           exit $LASTEXITCODE
+      - name: Run verify self-checks
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File 02-DiskManager/tests/verify.tests.ps1
+      - name: Compile app only (no execution)
+        run: dotnet build 02-DiskManager/src/DiskManager.App/DiskManager.App.csproj -c Release
+      - name: Compile offline tool only (no execution)
+        run: dotnet build 02-DiskManager/src/DiskManager.Offline/DiskManager.Offline.csproj -c Release
 
   project03:
     name: 03 HLTV-AdBlocker

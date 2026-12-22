@@ -152,6 +152,25 @@ cd 02-DiskManager
 
 产物：`dist\DiskManager.exe`。
 
+`tools\verify.ps1` 会运行 `dist\DiskManager.exe --selftest`（UAC 提权；会做读速和临时文件写速测试，不写分区表），并同时核对：
+
+- 子进程退出码必须为 0；非 0 一律失败，即使报告写着 `passed=true`；
+- 只校验本轮新生成的唯一报告 `out\selftest-<UTC时间>-<随机ID>.json`；启动前会删掉旧 `-Out`，从不读取已有报告；
+- 报告正文必须是非空白文本并解析为合法 JSON；根必须是 JSON 对象，`null`、数组和标量都失败；
+- 顶层键不得重复：`{"passed":false,"passed":true}` 这类有歧义的报告直接失败（重复的是任意顶层键都拒绝）；`checks[].passed` 等嵌套 `passed` 字段是合法结构，不会误报；
+- 顶层必须恰好有一个小写 `passed` 属性，且值必须是 JSON 布尔 `true`；字符串 `"true"`、数字 `1`、`null`、缺失、大小写不符或 `false` 都失败；
+- 只有以上正向条件全部成立且没有其他问题项时才打印 `VERIFY OK` 并退出 0，否则打印 `VERIFY FAILED` 并退出 1。
+
+可选 `-Out <文件>` 只是把本轮报告另存为该路径的固定副本（校验始终读唯一报告）。`-ExePath` / `-NoElevate` 仅供自动测试指向模拟子进程，正式自检不要传。
+
+回归自检（42 项）只用临时目录、模拟子进程和假报告，不提权、不运行真实 selftest：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\verify.tests.ps1
+```
+
+CI 的 project02 job 运行 38 项单元测试与 42 项 verify 回归自检，并只做 App、Offline 的纯编译（不执行、不提权、不操作真实磁盘）。
+
 
 
 ## 目录
@@ -166,7 +185,9 @@ src/DiskManager.Core/      扫描/GPT/规划/搬移/分区操作/测速
 
 src/DiskManager.Offline/ .NET 8 离线任务校验/计划/执行器
 
-tests/DiskManager.Tests/   38 项测试
+tests/DiskManager.Tests/   38 项单元测试
+
+tests/verify.tests.ps1     verify.ps1 回归自检（模拟子进程）
 
 tools/                   构建、验证、截图、VHD 实验、PE 构建脚本
 
