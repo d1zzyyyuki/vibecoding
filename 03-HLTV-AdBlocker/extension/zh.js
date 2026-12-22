@@ -6,7 +6,9 @@
  *   2. 给新闻/比赛评论加一条灰色小字参考翻译
  *   3. 给常见战队、选手补灰色中文别称
  *
- * 翻译走 MyMemory 的公开接口，只发送需要翻译的标题/评论文本。
+ * 在线翻译默认关闭：只有用户在页面上的“允许在线翻译”开关里明确开启后，
+ * 未命中本地词表的标题/评论文字才会发送给第三方 MyMemory。
+ * 开关状态与清缓存通过 chrome.storage.onChanged 在多个标签页之间同步。
  *
  * 与原版相比只改了实现：
  *   - 38 个名字的正则只编译一次（原版每个文本节点都要重编译一遍 + 排序两次）；
@@ -21,6 +23,11 @@
         return;
     }
     window.__hltvZhLoaded = true;
+
+    var core = window.HLTVZhCore;
+    if (!core) {
+        return;
+    }
 
     var DEBUG = false;
     function log() {
@@ -115,7 +122,11 @@
 
     var STYLE_CLASS = "hltv-zh-translation";
     var NICK_CLASS = "hltv-zh-nick";
-    var CACHE_KEY = "hltv_zh_cache_v2";
+    var CACHE_KEY = "hltv_zh_cache_v3";
+    var LEGACY_CACHE_KEY = "hltv_zh_cache_v2";
+    var SETTINGS_KEY = "hltv_zh_settings_v1";
+    var CACHE_TOKEN_FIELD = "__hltv_zh_clear_v1";
+    var UI_ID = "hltv-zh-settings";
     var API = "https://api.mymemory.translated.net/get";
     // 选填：填上自己的邮箱，MyMemory 的匿名额度会从 5000 字符/天 提到 50000 字符/天
     var API_EMAIL = "";
@@ -143,15 +154,21 @@
     var queue = [];
     var running = 0;
     var scanTimer = 0;
-    var cache = {};
     var inflight = Object.create(null);
-    var quotaExhausted = false;
+    var generation = 0;
     var writing = false;
+    // 存储里的开关/缓存读完之前不要扫描或写缓存：否则首轮本地词表会把还没 hydrate 的旧缓存覆盖掉。
+    var storedStateLoaded = false;
 
+    // 扩展隔离存储。chrome.storage.local 只有扩展上下文能读写；
+    // 没有该 API 时（例如被单独加载）设置与缓存仅保存在内存，不下沉到宿主页 localStorage。
+    var storageArea = null;
     try {
-        cache = JSON.parse(localStorage.getItem(CACHE_KEY) || "{}") || {};
+        if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) {
+            storageArea = chrome.storage.local;
+        }
     } catch (e) {
-        cache = {};
+        storageArea = null;
     }
 
     function escapeRegExp(text) {
@@ -179,26 +196,6 @@
     var TEAM_MATCHER = buildNameMatcher(TEAM_NICKS, false);
     var PLAYER_MATCHER = buildNameMatcher(PLAYER_NICKS, true);
 
-    var KEEP_RE = (function () {
-        var keys = KEEP_TERMS.map(function (entry) {
-            return entry[0];
-        }).sort(function (a, b) {
-            return b.length - a.length;
-        });
-        return new RegExp(
-            "(^|[^A-Za-z0-9_])(?:" + keys.map(escapeRegExp).join("|") + ")(?=[^A-Za-z0-9_]|$)",
-            "g"
-        );
-    })();
-
-    var KEEP_MAP = (function () {
-        var map = Object.create(null);
-        KEEP_TERMS.forEach(function (entry) {
-            map[entry[0]] = entry[1];
-        });
-        return map;
-    })();
-
     function matcherNickname(text, matcher) {
         var match = matcher.findRe.exec(text);
         if (!match) {
@@ -223,24 +220,6 @@
 
     function localizeNames(text) {
         return applyNameMatcher(applyNameMatcher(text, TEAM_MATCHER), PLAYER_MATCHER);
-    }
-
-    function protectTerms(text) {
-        var values = [];
-        var out = text.replace(KEEP_RE, function (match, prefix) {
-            var term = match.slice(prefix.length);
-            var token = "ZXQTERM" + values.length + "QXZ";
-            values.push([token, KEEP_MAP[term]]);
-            return prefix + token;
-        });
-        return { text: out, values: values };
-    }
-
-    function restoreTerms(text, values) {
-        values.forEach(function (entry) {
-            text = text.split(entry[0]).join(entry[1]);
-        });
-        return text;
     }
 
     function cleanTranslatedText(text) {
@@ -318,104 +297,284 @@
         return area.value;
     }
 
-    function splitText(text, maxLength) {
-        var rest = text.trim();
-        var parts = [];
-        while (rest.length > maxLength) {
-            var cut = rest.lastIndexOf(". ", maxLength);
-            if (cut < maxLength * 0.4) {
-                cut = rest.lastIndexOf(" ", maxLength);
-            }
-            if (cut < maxLength * 0.4) {
-                cut = maxLength;
-            }
-            parts.push(rest.slice(0, cut + 1).trim());
-            rest = rest.slice(cut + 1).trim();
-        }
-        if (rest) {
-            parts.push(rest);
-        }
-        return parts;
-    }
+    // ---------------------------------------------------------------- 在线翻译、隔离存储与设置面板
 
-    function saveCache() {
+    var translator = core.createTranslationService({
+        api: API,
+        apiEmail: API_EMAIL,
+        keepTerms: KEEP_TERMS,
+        decodeEntities: decodeEntities,
+        cleanResult: cleanTranslatedText,
+        localTranslate: translateKnownPhrase,
+        shouldSkip: isChinese,
+        onCacheChange: function (nextCache) {
+            persistCache(nextCache);
+        },
+        onStateChange: function () {
+            syncUiState();
+        }
+    });
+
+    function getStorageOnChanged() {
         try {
-            var keys = Object.keys(cache);
-            if (keys.length > 400) {
-                keys.slice(0, keys.length - 400).forEach(function (key) {
-                    delete cache[key];
-                });
+            if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged &&
+                typeof chrome.storage.onChanged.addListener === "function") {
+                return chrome.storage.onChanged;
             }
-            localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
         } catch (e) {
-            // ignore
+            // chrome.storage 不可用时退回内存状态
+        }
+        return null;
+    }
+
+    // 跨标签页同步：另一个标签页停用在线翻译/清缓存时，本页也停用/清空并重建翻译。
+    var storageSync = core.createStorageSyncBridge({
+        translator: translator,
+        settingsKey: SETTINGS_KEY,
+        cacheKey: CACHE_KEY,
+        tokenField: CACHE_TOKEN_FIELD,
+        onChanged: getStorageOnChanged(),
+        onSettingsApplied: function () {
+            syncUiState();
+            resetTranslations();
+        },
+        onCacheApplied: function () {
+            clearLegacyLocalCache();
+            syncUiState();
+            resetTranslations();
+        }
+    });
+
+    function storageRequest(method, argument) {
+        return new Promise(function (resolve) {
+            if (!storageArea || typeof storageArea[method] !== "function") {
+                resolve(undefined);
+                return;
+            }
+            var settled = false;
+            function finish(value) {
+                if (!settled) {
+                    settled = true;
+                    resolve(value);
+                }
+            }
+            try {
+                var maybe = storageArea[method](argument, function (value) {
+                    finish(value);
+                });
+                if (maybe && typeof maybe.then === "function") {
+                    maybe.then(finish, function () {
+                        finish(undefined);
+                    });
+                }
+            } catch (e) {
+                finish(undefined);
+            }
+        });
+    }
+
+    function storageSet(key, value) {
+        if (!storageArea) {
+            return;
+        }
+        var data = {};
+        data[key] = value;
+        storageRequest("set", data);
+    }
+
+    function persistCache(nextCache) {
+        // 远程清空触发的 clearCache 不应把自己清空后的 {} 再写回存储（否则会形成事件回声）。
+        if (!storageArea || storageSync.isApplyingRemote()) {
+            return;
+        }
+        var snapshot = {};
+        Object.keys(nextCache || {}).forEach(function (key) {
+            snapshot[key] = nextCache[key];
+        });
+        // 清缓存令牌随快照写入，其它标签页据此区分“新的清空”和自己的回声。
+        storageSync.stampCache(snapshot);
+        storageSet(CACHE_KEY, snapshot);
+    }
+
+    function saveSettings() {
+        storageSet(SETTINGS_KEY, {
+            onlineTranslation: translator.getState().onlineEnabled === true
+        });
+    }
+
+    function clearLegacyLocalCache() {
+        try {
+            // 旧版把译文缓存在宿主页 localStorage 里，页面脚本可读写；不再读取，直接清理。
+            window.localStorage.removeItem(LEGACY_CACHE_KEY);
+        } catch (e) {
+            // 宿主页禁用 localStorage 时忽略
         }
     }
 
-    function delay(ms) {
-        return new Promise(function (resolve) {
-            setTimeout(resolve, ms);
+    function defaultStatusText(state) {
+        return state.onlineEnabled
+            ? "在线翻译已开启。"
+            : "在线翻译已关闭，仅使用本地词表和本地缓存。";
+    }
+
+    function uiHost() {
+        return document.getElementById(UI_ID);
+    }
+
+    function setUiStatus(text) {
+        var host = uiHost();
+        var status = host && host.querySelector("#hltv-zh-settings-status");
+        if (status) {
+            status.textContent = text || "";
+        }
+    }
+
+    function syncUiState() {
+        var host = uiHost();
+        if (!host) {
+            return;
+        }
+        var state = translator.getState();
+        var toggle = host.querySelector("#hltv-zh-online-toggle");
+        if (toggle) {
+            toggle.checked = state.onlineEnabled === true;
+        }
+        var status = host.querySelector("#hltv-zh-settings-status");
+        if (status && (!status.textContent || /^(在线翻译已开启|在线翻译已关闭|已开启在线翻译|已关闭在线翻译)/.test(status.textContent))) {
+            status.textContent = defaultStatusText(state);
+        }
+    }
+
+    function makeElement(tag, className, text) {
+        var el = document.createElement(tag);
+        if (className) {
+            el.className = className;
+        }
+        if (text !== undefined) {
+            el.textContent = text;
+        }
+        return el;
+    }
+
+    function ensureUi() {
+        if (!document.body || uiHost()) {
+            return;
+        }
+        var host = document.createElement("div");
+        host.id = UI_ID;
+        host.setAttribute("data-hltv-zh-ui", "1");
+        host.setAttribute("role", "region");
+        host.setAttribute("aria-label", "HLTV 中文辅助设置");
+
+        host.appendChild(makeElement("div", "hltv-zh-settings-title", "HLTV 中文辅助"));
+
+        var label = makeElement("label", "hltv-zh-settings-toggle");
+        var toggle = document.createElement("input");
+        toggle.type = "checkbox";
+        toggle.id = "hltv-zh-online-toggle";
+        label.appendChild(toggle);
+        label.appendChild(makeElement("span", "", "允许在线翻译（默认关闭）"));
+        host.appendChild(label);
+
+        host.appendChild(makeElement("p", "hltv-zh-settings-note",
+            "开启后，未命中本地词表的新闻标题和评论文字会发送给第三方 MyMemory（api.mymemory.translated.net）进行机器翻译。" +
+            "关闭时不发起翻译请求，仅使用本地词表和本地缓存。"));
+
+        var actions = makeElement("div", "hltv-zh-settings-actions");
+        var clear = document.createElement("button");
+        clear.type = "button";
+        clear.id = "hltv-zh-clear-cache";
+        clear.textContent = "清除翻译缓存";
+        actions.appendChild(clear);
+        var status = makeElement("span", "", "");
+        status.id = "hltv-zh-settings-status";
+        status.setAttribute("role", "status");
+        status.setAttribute("aria-live", "polite");
+        actions.appendChild(status);
+        host.appendChild(actions);
+        document.body.appendChild(host);
+
+        toggle.addEventListener("change", function () {
+            translator.setOnlineEnabled(toggle.checked);
+            saveSettings();
+            setUiStatus(toggle.checked
+                ? "已开启在线翻译：未命中本地词表时将请求 MyMemory。"
+                : "已关闭在线翻译：仅使用本地词表和本地缓存。");
+            resetTranslations();
+        });
+        clear.addEventListener("click", function () {
+            // 先换一次清缓存令牌，随后的 persistCache 会把它写入快照，供其它标签页识别。
+            storageSync.beginLocalClear();
+            var removed = translator.clearCache();
+            clearLegacyLocalCache();
+            setUiStatus(removed > 0 ? "已清除 " + removed + " 条翻译缓存。" : "本地没有翻译缓存。");
+            resetTranslations();
+        });
+        syncUiState();
+    }
+
+    function reportTranslationError(error) {
+        var kind = error && error.kind;
+        if (kind === "cancelled") {
+            // 停用/清缓存/其它标签页同步导致的失效不是故障，不改状态栏。
+            return;
+        }
+        if (kind === "quota" || kind === "rate_limited") {
+            setUiStatus("MyMemory 额度或频率受限，已暂停在线翻译；继续使用本地词表。");
+        } else if (kind === "offline") {
+            setUiStatus("在线翻译暂时不可用，已降级为本地词表。");
+        } else if (kind === "http" || kind === "invalid") {
+            setUiStatus("在线翻译失败，已降级为本地词表。");
+        }
+    }
+
+    function resetTranslations() {
+        generation += 1;
+        queue.length = 0;
+        inflight = Object.create(null);
+        try {
+            document.querySelectorAll('[data-hltv-zh-line="1"]').forEach(function (line) {
+                line.remove();
+            });
+            document.querySelectorAll("[data-hltv-zh-news], [data-hltv-zh-comment], [data-hltv-zh]").forEach(function (el) {
+                el.removeAttribute("data-hltv-zh-news");
+                el.removeAttribute("data-hltv-zh-comment");
+                el.removeAttribute("data-hltv-zh");
+            });
+        } catch (e) {
+            log("resetTranslations", e);
+        }
+        scan();
+    }
+
+    function loadStoredState() {
+        clearLegacyLocalCache();
+        if (!storageArea) {
+            storedStateLoaded = true;
+            resetTranslations();
+            syncUiState();
+            storageSync.start();
+            return;
+        }
+        storageRequest("get", [CACHE_KEY, SETTINGS_KEY]).then(function (stored) {
+            if (stored && typeof stored === "object") {
+                storageSync.noteStoredCache(stored[CACHE_KEY]);
+                translator.hydrateCache(stored[CACHE_KEY]);
+                var settings = stored[SETTINGS_KEY];
+                if (settings && settings.onlineTranslation === true) {
+                    translator.setOnlineEnabled(true);
+                }
+            }
+            storedStateLoaded = true;
+            resetTranslations();
+            syncUiState();
+            // 初始状态就绪后开始监听其它标签页的设置/清缓存变化。
+            storageSync.start();
         });
     }
 
     async function translateText(text) {
-        var source = text.trim();
-        if (!source || isChinese(source)) {
-            return source;
-        }
-        var key = "t:" + source;
-        if (Object.prototype.hasOwnProperty.call(cache, key)) {
-            return cache[key];
-        }
-        if (quotaExhausted) {
-            throw new Error("translation quota exhausted");
-        }
-
-        var known = translateKnownPhrase(source);
-        if (known) {
-            var knownResult = cleanTranslatedText(known);
-            cache[key] = knownResult;
-            saveCache();
-            return knownResult;
-        }
-
-        var translated = [];
-        var protectedText = protectTerms(source);
-        var protectedChunks = splitText(protectedText.text, 450);
-        for (var i = 0; i < protectedChunks.length; i++) {
-            var url = API + "?q=" + encodeURIComponent(protectedChunks[i]) +
-                "&langpair=" + encodeURIComponent("en|zh-CN");
-            if (API_EMAIL) {
-                url += "&de=" + encodeURIComponent(API_EMAIL);
-            }
-            var response = await fetch(url, {
-                method: "GET",
-                signal: AbortSignal.timeout(12000),
-                credentials: "omit"
-            });
-            if (!response.ok) {
-                throw new Error("translation http " + response.status);
-            }
-            var payload = await response.json();
-            var value = payload && payload.responseData && payload.responseData.translatedText;
-            if (!value || /MYMEMORY WARNING|QUERY LENGTH LIMIT|INVALID/i.test(value)) {
-                if (/MYMEMORY WARNING/i.test(value || "")) {
-                    quotaExhausted = true;
-                    log("MyMemory 今日免费额度已用完，本次会话不再请求翻译");
-                }
-                throw new Error("translation unavailable");
-            }
-            translated.push(decodeEntities(value));
-            if (protectedChunks.length > 1) {
-                await delay(120);
-            }
-        }
-        var result = cleanTranslatedText(
-            restoreTerms(translated.join(" ").trim(), protectedText.values)
-        );
-        cache[key] = result;
-        saveCache();
-        return result;
+        return translator.translate(text);
     }
 
     function settle(key, value) {
@@ -438,6 +597,7 @@
                 settle(job.key, value || "");
             }).catch(function (error) {
                 log("translate failed", error);
+                reportTranslationError(error);
                 settle(job.key, "");
             }).finally(function () {
                 running -= 1;
@@ -447,18 +607,20 @@
     }
 
     function enqueue(text, done) {
-        var key = "t:" + text.trim();
-        if (Object.prototype.hasOwnProperty.call(cache, key)) {
-            done(cache[key]);
+        var source = String(text == null ? "" : text).trim();
+        var cached = translator.peek(source);
+        if (cached !== undefined) {
+            done(cached);
             return;
         }
-        // 同一段英文同时出现在多处时只发一次请求
+        // 同一代扫描里，同一段英文同时出现在多处时只发一次请求
+        var key = generation + "|t:" + source;
         if (inflight[key]) {
             inflight[key].push(done);
             return;
         }
         inflight[key] = [done];
-        queue.push({ key: key, text: text });
+        queue.push({ key: key, text: source });
         pump();
     }
 
@@ -469,6 +631,7 @@
         element.setAttribute("data-hltv-zh", "1");
         var line = document.createElement("div");
         line.className = STYLE_CLASS;
+        line.setAttribute("data-hltv-zh-line", "1");
         line.textContent = prefix ? "参考翻译：翻译中…" : "翻译中…";
         element.insertAdjacentElement("afterend", line);
         enqueue(text, function (value) {
@@ -615,6 +778,9 @@
     }
 
     function scan() {
+        if (!storedStateLoaded) {
+            return;
+        }
         // 扫描期间自己插入的节点不要反过来触发新一轮扫描
         writing = true;
         try {
@@ -644,10 +810,15 @@
         scheduleScan();
     }
 
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", scan, { once: true });
-    } else {
+    function onReady() {
+        ensureUi();
         scan();
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", onReady, { once: true });
+    } else {
+        onReady();
     }
 
     try {
@@ -670,4 +841,7 @@
             window.clearInterval(timer);
         }
     }, 2000);
+
+    // 先清理宿主页 localStorage 里的旧缓存，再读取扩展隔离存储中的新缓存和开关。
+    loadStoredState();
 })();

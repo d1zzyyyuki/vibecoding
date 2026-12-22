@@ -150,3 +150,93 @@ body[data-href]::before {
     pointer-events: none !important;
     user-select: none !important;
 }
+
+/* 在线翻译设置面板：默认关闭在线翻译，文字会发给第三方 MyMemory 时由用户手动开启 */
+#hltv-zh-settings {
+    position: fixed !important;
+    left: 12px !important;
+    bottom: 12px !important;
+    z-index: 2147483646 !important;
+    box-sizing: border-box !important;
+    width: min(360px, calc(100vw - 24px)) !important;
+    max-height: calc(100vh - 24px) !important;
+    overflow: auto !important;
+    margin: 0 !important;
+    padding: 10px 12px !important;
+    border: 1px solid #3a4454 !important;
+    border-radius: 8px !important;
+    background: rgba(18, 23, 32, 0.96) !important;
+    color: #e8eef7 !important;
+    font-family: "Segoe UI", "Microsoft YaHei", Arial, sans-serif !important;
+    font-size: 12px !important;
+    font-weight: 400 !important;
+    line-height: 1.5 !important;
+    text-align: left !important;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45) !important;
+    color-scheme: dark;
+}
+
+#hltv-zh-settings .hltv-zh-settings-title {
+    margin: 0 0 4px !important;
+    color: #f3f7fc !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    line-height: 1.4 !important;
+}
+
+#hltv-zh-settings .hltv-zh-settings-toggle {
+    display: flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    margin: 0 !important;
+    color: #e8eef7 !important;
+    cursor: pointer !important;
+    font-size: 12px !important;
+    font-weight: 400 !important;
+}
+
+#hltv-zh-settings .hltv-zh-settings-toggle input {
+    width: 14px !important;
+    height: 14px !important;
+    margin: 0 !important;
+    accent-color: #4c9aff;
+    cursor: pointer !important;
+}
+
+#hltv-zh-settings .hltv-zh-settings-note {
+    margin: 6px 0 8px !important;
+    padding: 0 !important;
+    color: #aeb9c9 !important;
+    font-size: 11px !important;
+    font-weight: 400 !important;
+    line-height: 1.5 !important;
+}
+
+#hltv-zh-settings .hltv-zh-settings-actions {
+    display: flex !important;
+    align-items: center !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+}
+
+#hltv-zh-settings button {
+    padding: 3px 9px !important;
+    border: 1px solid #4b5a70 !important;
+    border-radius: 4px !important;
+    background: #263244 !important;
+    color: #e8eef7 !important;
+    font: inherit !important;
+    font-size: 11px !important;
+    line-height: 1.5 !important;
+    cursor: pointer !important;
+}
+
+#hltv-zh-settings button:hover {
+    background: #33435b !important;
+}
+
+#hltv-zh-settings #hltv-zh-settings-status {
+    color: #9fb0c6 !important;
+    font-size: 11px !important;
+    line-height: 1.4 !important;
+}

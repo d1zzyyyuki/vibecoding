@@ -66,7 +66,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Check syntax and run Edge fixture
+      - name: Verify Microsoft Edge is installed
+        shell: pwsh
+        run: |
+          $candidates = @()
+          if (${env:ProgramFiles(x86)}) {
+            $candidates += Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+          }
+          if ($env:ProgramFiles) {
+            $candidates += Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe'
+          }
+          $edge = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $edge) {
+            throw 'Microsoft Edge is required by the 03 browser fixture but was not found on this runner.'
+          }
+          Write-Host "Edge: $edge"
+          "EDGE_EXE=$edge" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Run static checks and Edge browser fixture (browser required)
+        env:
+          HLTV_TEST_REQUIRE_BROWSER: "1"
         run: node 03-HLTV-AdBlocker/tests/test_extension.mjs
 
   project04:
