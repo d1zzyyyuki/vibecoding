@@ -66,6 +66,53 @@
 
 
 
+### 2.3 自检入口复核修复（2026-12-22，第二轮）
+
+复核发现旧 `tools\verify.ps1` 只按报告内容判定：在临时副本中模拟子进程退出码 23，并预先放置 `passed=true` 的旧报告（或子进程仍写出 `passed=true` 的新报告）时，旧脚本均返回 0；`passed` 为字符串 `"true"` 或数字 `1` 时也被当成真值。修复后同时要求：
+
+- 子进程退出码为 0（非 0 必失败）；
+- 每轮新建唯一报告 `selftest-<UTC时间>-<随机ID>.json` 并只校验这份；旧 `-Out` 先删除，仅在本轮结束后作为副本写入；
+- `passed` 只接受 JSON 布尔 `true`（精确小写字段）；`"true"`、`1`、`null`、缺失、`false` 均失败。
+
+回归脚本 `tests\verify.tests.ps1` 用编译出的模拟子进程与临时目录覆盖上述情况，未提权、未运行真实 selftest、未写真实磁盘。真实提权 selftest 本轮未重跑（需要交互式 UAC）。
+
+本地（2026-12-22）验证结果：
+
+- `DiskManager.Tests` 构建成功，**38/38 PASS**（修复前后一致）；
+- `tests\verify.tests.ps1` 当时 **30/30 PASS**（第三轮扩充后为 42 项，见 2.4）；旧脚本无此判定契约（临时副本复现：退出码 23 + 旧 `passed=true` 报告返回 0）；
+- App（net48 WPF）与 Offline（net8.0 win-x64）纯编译成功，未执行；CI project02 已加入这两步纯编译和上述回归自检。
+
+### 2.4 自检入口第三轮复核：根值与重复键（2026-12-22）
+
+上一版 `tools\verify.ps1` 仍有三个可通过的路径，均已在临时副本用原模拟子进程和 `DM_MOCK_TEMPLATE` 复现（子进程退出码 0、报告路径每次新建）：
+
+| 报告正文 | 修复前 | 修复后 |
+| --- | --- | --- |
+| `null` | 0，`VERIFY OK` | 1，`VERIFY FAILED` |
+| 仅空白 | 0，`VERIFY OK` | 1，`VERIFY FAILED` |
+| `{"passed":false,"passed":true}` | 0，`VERIFY OK` | 1，`VERIFY FAILED`（重复顶层键） |
+| `{"passed":true}` | 0，`VERIFY OK` | 0，`VERIFY OK` |
+| `{"passed":false}` | 1，`VERIFY FAILED` | 1，`VERIFY FAILED` |
+
+根因：Windows PowerShell 5.1 的 `ConvertFrom-Json` 对 `null`、纯空白返回 `$null` 而不报错，旧脚本只在结果非空时校验 `passed`，最后又以“未收集到问题项”判成功；`ConvertFrom-Json` 对重复键静默取最后一个值，`{"passed":false,"passed":true}` 被解析为 `passed=true`。
+
+修复后使用明确的正向通过条件（全部成立才 `VERIFY OK`、退出 0）：
+
+- 保留原检查：子进程退出码 0、只读本轮新建的唯一报告、报告时间晚于本次开始、失败时清理旧 `-Out`；
+- 解析前拒绝空文件、空串和纯空白；JSON 语法错误失败；
+- 解析后根必须是 JSON 对象（`null`、数组、标量失败）；
+- 拒绝重复的顶层键；用独立的小型词法扫描读取根对象键名（跳过字符串转义与嵌套值），`checks[].passed`、`details.passed` 等合法嵌套 `passed` 不会误报；转义键名 `"\u0070assed"` 与 `passed` 视为同名；
+- 顶层必须恰好一个精确小写 `passed`，值为严格 JSON 布尔 `true`；字符串 `"true"`、数字 `1`、`null`、缺失、大小写不符、`false` 均失败。
+
+`tests\verify.tests.ps1` 继续使用原模拟子进程与 `DM_MOCK_TEMPLATE`，未运行真实 selftest、未提权、未写真实磁盘。2026-12-22 本地（Windows PowerShell 5.1，.NET 8.0.428）结果：
+
+- 修复前：原 30 项全过；新增用例后 42 项中 6 项失败（`null` 根、纯空白、重复 `passed` 两种顺序、其他顶层重复键、转义重复 `passed`）；
+- 修复后：`tests\verify.tests.ps1` **42/42 PASS**（原 30 项 + 新增 12 项）；同一组报告：`null`、空白、重复 `passed` 退出 1，`{"passed":true}` 退出 0，`{"passed":false}` 退出 1；
+- `DiskManager.Tests` 构建成功，**38/38 PASS**（本轮未改 Core）；App（net48 WPF）、Offline（net8.0 win-x64）纯编译成功，未执行；
+- 真实提权 selftest 本轮未重跑（需要交互式 UAC）；GitHub CI 未运行本轮提交。
+
+
+
 ## 3. 离线校验器
 
 
