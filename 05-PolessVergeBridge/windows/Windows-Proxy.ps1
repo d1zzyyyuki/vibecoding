@@ -4,7 +4,13 @@ $ErrorActionPreference='Stop'
 if([IntPtr]::Size -ne 8){throw 'Please run x64 PowerShell.'}
 $root=Join-Path $env:LOCALAPPDATA 'ClashAIGuard-Poless'
 $backup=Join-Path $root 'backup\windows-proxy.json'
-$server='127.0.0.1:17897'
+$homeDir=Join-Path $env:APPDATA 'io.github.clash-verge-rev.clash-verge-rev'
+$port=17896
+if(Test-Path -LiteralPath "$homeDir\config.yaml"){
+  $body=Get-Content -LiteralPath "$homeDir\config.yaml" -Raw -Encoding UTF8
+  if($body -match '(?m)^mixed-port: (1789[67])\r?$'){$port=[int]$Matches[1]}
+}
+$server="127.0.0.1:$port"
 $inet='HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
 if(-not ('UserProxyPoless' -as [type])){
 Add-Type -TypeDefinition @'
@@ -85,19 +91,29 @@ function Get-GuardInternetState {
   }
 }
 $state=Get-GuardInternetState
+function Test-GuardBaseline($settings) {
+  if($settings.HasPac -or $settings.HasAutoDetect -or $settings.Flags -ne 1 -or $settings.Enabled -ne 0 -or $settings.Active){return $false}
+  if($settings.Exceptions -ne '<local>'){return $false}
+  if([string]::IsNullOrEmpty([string]$settings.Proxy)){return $true}
+  if($settings.Proxy -notmatch '\A127\.0\.0\.1:([1-9][0-9]{0,4})\z'){return $false}
+  return [int]$Matches[1] -le 65535
+}
 if($Action -eq 'Check'){
-  [pscustomobject]@{Enabled=$state.Enabled;Flags=$state.Flags;UsingGuard=($state.Active -eq $server);HasPac=$state.HasPac;LocalBypass=($state.Exceptions -eq '<local>')}
+  [pscustomobject]@{Enabled=$state.Enabled;Flags=$state.Flags;Port=$port;UsingGuard=($state.Active -eq $server);HasPac=$state.HasPac;LocalBypass=($state.Exceptions -eq '<local>')}
   return
 }
 if($Action -eq 'Connect'){
-  $owner=@(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 17897 -State Listen)
+  $owner=@(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $port -State Listen)
   if($owner.Count -ne 1 -or (Get-Process -Id $owner[0].OwningProcess).Path -ne "$root\bin\mihomo.exe"){throw 'Guard is not listening locally.'}
   if($state.Active -eq $server){Write-Output 'Guard is already the current proxy.';return}
-  if($state.HasPac -or $state.HasAutoDetect -or $state.Flags -ne 1 -or $state.Enabled -ne 0 -or $state.Active -or $state.Proxy -ne '127.0.0.1:33210' -or $state.Exceptions -ne '<local>'){
+  if(!(Test-GuardBaseline $state)){
     throw 'Internet settings changed since setup. No proxy settings modified.'
   }
   if(!(Test-Path -LiteralPath $backup)){
     $state | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $backup -Encoding utf8
+  }else{
+    $original=Get-Content -Raw -Encoding UTF8 -LiteralPath $backup | ConvertFrom-Json
+    if(!(Test-GuardBaseline $original) -or $original.Proxy -ne $state.Proxy){throw 'Proxy baseline differs from backup. No changes made.'}
   }
   try{
     [UserProxyPoless]::Set(3,$server)
@@ -112,9 +128,9 @@ if($Action -eq 'Connect'){
 if($Action -eq 'Restore'){
   if(!(Test-Path -LiteralPath $backup)){Write-Output 'No backup for system proxy. Nothing to restore.';return}
   $old=Get-Content -Raw -Encoding UTF8 -LiteralPath $backup | ConvertFrom-Json
-  if($old.Flags -ne 1 -or $old.Enabled -ne 0 -or $old.Proxy -ne '127.0.0.1:33210'){throw 'Unexpected backup values.'}
+  if(!(Test-GuardBaseline $old)){throw 'Unexpected backup values.'}
   if($state.Proxy -eq $old.Proxy -and $state.Enabled -eq $old.Enabled){Write-Output 'Original proxy is already restored.';return}
-  if($state.Proxy -ne $server -or $state.Flags -notin 1,3 -or $state.HasPac){Write-Warning 'Other proxy settings found. No changes made.';return}
+  if($state.Proxy -ne $server -or $state.Flags -notin 1,3 -or $state.HasPac -or $state.HasAutoDetect -or $state.Exceptions -ne $old.Exceptions){Write-Warning 'Other proxy settings found. No changes made.';return}
   [UserProxyPoless]::Set([int]$old.Flags,[string]$old.Proxy)
   $after=Get-GuardInternetState
   if($after.Enabled -ne $old.Enabled -or $after.Active -ne $old.Active -or $after.Proxy -ne $old.Proxy){throw 'Could not verify original settings.'}

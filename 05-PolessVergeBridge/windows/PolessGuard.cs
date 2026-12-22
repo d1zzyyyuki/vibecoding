@@ -11,11 +11,12 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Reflection;
+using System.Text.RegularExpressions;
 
 [assembly:AssemblyTitle("Clash AI Guard for PolessVPN")]
 [assembly:AssemblyProduct("Clash AI Guard for PolessVPN")]
 [assembly:AssemblyDescription("Local Mihomo profile selection and one-time Edge configuration")]
-[assembly:AssemblyVersion("1.0.0.0")]
+[assembly:AssemblyVersion("1.3.0.0")]
 
 internal static class PolessGuard {
     static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
@@ -26,6 +27,7 @@ internal static class PolessGuard {
     const string CoreSha256 = "AE3AC5FFB692123E0AB06A0A2620A73381D945A5222ED9C3A843038E0C203DB0";
     static Process child;
     static int configuredPort=-1, lastOwner=-1;
+    static int mixed=17896;
     static string lastStatus="";
     static DateTime nextEdgeAttempt=DateTime.MinValue;
     static EventWaitHandle quit;
@@ -91,7 +93,7 @@ internal static class PolessGuard {
                 if(p.SessionId!=0)continue;
                 List<int> udp=Listeners(p.Id,true);
                 foreach(int port in Listeners(p.Id,false)){
-                    if(!udp.Contains(port)||port==17897||port==1053)continue;
+                    if(!BridgePolicy.UpstreamPort(port)||!udp.Contains(port))continue;
                     if((p.Id!=lastOwner || port!=configuredPort) && !NegotiatesSocks(port))continue;
                     if(found!=0)throw new IOException("More than one Poless SOCKS listener");
                     found=port;owner=p.Id;
@@ -149,26 +151,49 @@ internal static class PolessGuard {
         }
     }
     static void StartProfile(int port,int pid){
-        string profile=Path.Combine(Data,"safe-direct.yaml");
+        string cfg=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),@"io.github.clash-verge-rev.clash-verge-rev\config.yaml");
+        var setting=Regex.Match(File.ReadAllText(cfg),@"(?m)^mixed-port: (1789[67])\r?$");
+        if(!setting.Success)throw new IOException("Unknown local proxy port");
+        mixed=int.Parse(setting.Groups[1].Value);
+        string profile=Path.Combine(Data,"safe-runtime.yaml");
+        string source=File.ReadAllText(Path.Combine(Data,port==0?"safe-direct.yaml":"combined.tmpl.yaml"),Utf8);
+        if(!source.Contains("mixed-port: 17896")||!source.Contains("port: 17895"))throw new IOException("Invalid ingress template");
+        if(port==0) {
+            using(var hash=SHA256.Create()){
+                string digest=BitConverter.ToString(hash.ComputeHash(Utf8.GetBytes(source))).Replace("-","");
+                if(digest!=BridgeProfiles.Standby||!BridgePolicy.ValidStandby(source))
+                    throw new IOException("Invalid offline standby profile");
+            }
+        }
+        source=source.Replace("mixed-port: 17896","mixed-port: "+mixed);
         if(port!=0){
-            string source=File.ReadAllText(Path.Combine(Data,"combined.tmpl.yaml"),Utf8);
             if(!source.Contains("port: __POLESS_PORT__"))throw new IOException("Invalid proxy template");
             profile=Path.Combine(Data,"combined.yaml");
-            WriteFile(profile,source.Replace("__POLESS_PORT__",port.ToString()));
+            source=source.Replace("__POLESS_PORT__",port.ToString());
         }
         ValidateCore();
         StopChild();
+        WriteFile(profile,source);
         var psi=new ProcessStartInfo(Core,"-d \""+Data+"\" -f \""+profile+"\"");
         psi.WorkingDirectory=Data;psi.UseShellExecute=false;psi.CreateNoWindow=true;
         child=Process.Start(psi);configuredPort=port;lastOwner=pid;
         Status("Starting Mihomo");
-        if(quit.WaitOne(3200))return;
-        if(child.HasExited||!Listeners(child.Id,false).Contains(17897)){
+        var startup=Stopwatch.StartNew();
+        bool ready=false;
+        while(!child.HasExited&&startup.ElapsedMilliseconds<22000){
+            if(quit.WaitOne(160))return;
+            var ports=Listeners(child.Id,false);
+            if(ports.Contains(mixed)&&ports.Contains(BridgePolicy.Edge)&&
+               BridgeProbe.Through(BridgePolicy.Edge)&&BridgeProbe.Through(mixed)){
+                ready=true;break;
+            }
+        }
+        if(!ready||child.HasExited){
             StopChild();
-            throw new IOException("Mihomo could not bind 127.0.0.1:17897");
+            throw new IOException("Mihomo did not pass both loopback probes");
         }
         Status("Profile: "+(port==0?"Safe Direct (AI blocked)":"Combined / PolessVPN SOCKS5 127.0.0.1:"+port)
-            +"\r\nHTTP: 127.0.0.1:17897\r\nMihomo PID: "+child.Id);
+            +"\r\nWindows: 127.0.0.1:"+mixed+"\r\nEdge: 127.0.0.1:17895\r\nMihomo PID: "+child.Id);
     }
 
     static int Main(string[] args){
@@ -183,6 +208,8 @@ internal static class PolessGuard {
                 return port!=0?0:2;
             }catch(Exception ex){WriteFile(F("probe.txt"),ex.GetType().Name+": "+ex.Message);return 1;}
         }
+        bool standby=args.Length==1 && args[0]=="--standby";
+        if(args.Length!=0&&!standby)return 2;
         bool fresh;
         using(Mutex single=new Mutex(true,Scope,out fresh)){
             if(!fresh)return 0;
@@ -192,7 +219,9 @@ internal static class PolessGuard {
                     while(!quit.WaitOne(0)){
                         try{
                             int pid=0;
-                            bool forceSafe=File.Exists(F("safe-direct.flag"));
+                            // A deliberate Verge quit must not silently undo a
+                            // REJECT selection, or require Poless just to use DIRECT.
+                            bool forceSafe=standby || File.Exists(F("safe-direct.flag"));
                             int port=forceSafe?0:FindPort(out pid);
                             if(port==0)missing++;else missing=0;
                             // Two observations prevent transient listener enumeration failures
@@ -200,7 +229,7 @@ internal static class PolessGuard {
                             if(child==null||child.HasExited||forceSafe||port!=0||missing>=2)
                                 if(child==null||child.HasExited||configuredPort!=port||pid!=lastOwner)
                                     StartProfile(port,pid);
-                            if(!quit.WaitOne(0)) {
+                            if(!standby&&!quit.WaitOne(0)) {
                                 try{ConfigureEdgeOnce();}
                                 catch(Exception ex){WriteFile(F("edge-status.txt"),"Waiting: "+ex.GetType().Name);}
                             }

@@ -13,6 +13,7 @@ function chunk(socket,n) {
     function ready(){
       if(socket.destroyed||socket.readableEnded)return end()
       const part=socket.read(n)
+      if(part&&part.length!==n)return end()
       if(part){clean();resolve(part)}
       else socket.once('readable',ready)
     }

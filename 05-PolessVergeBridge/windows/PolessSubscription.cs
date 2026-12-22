@@ -14,11 +14,11 @@ using System.Reflection;
 
 [assembly:AssemblyTitle("PolessVPN local subscription for Clash Verge")]
 [assembly:AssemblyDescription("Only serves the local rules profile and current loopback proxy on 127.0.0.1")]
-[assembly:AssemblyVersion("2.0.0.0")]
+[assembly:AssemblyVersion("2.2.0.0")]
 
-internal static class PolessSubscription {
-    const int Port = 17898;
-    const int RelayPort = 17899;
+internal static partial class PolessSubscription {
+    const int Port = BridgePolicy.Subscription;
+    const int RelayPort = BridgePolicy.Relay;
     static readonly SemaphoreSlim Connections = new SemaphoreSlim(768,768);
     const string Address = "127.0.0.1:17898";
     static readonly string Scope = @"Local\PolessClashSubscription_" + WindowsIdentity.GetCurrent().User.Value;
@@ -87,7 +87,7 @@ internal static class PolessSubscription {
                 if(p.SessionId!=0)continue;
                 List<int> udp=Listeners(p.Id,true);
                 foreach(int port in Listeners(p.Id,false)){
-                    if(!udp.Contains(port)||port==17897||port==1053||port==Port||port==RelayPort)continue;
+                    if(!BridgePolicy.UpstreamPort(port)||!udp.Contains(port))continue;
                     if(!NegotiatesSocks(port))continue;
                     if(found!=0)throw new IOException("More than one Poless SOCKS listener");
                     found=port;owner=p.Id;
@@ -104,7 +104,7 @@ internal static class PolessSubscription {
     static int Discover(out int pid) {
         lock(DiscoveryLock) {
             int tick = Environment.TickCount;
-            if(verifiedPort==0 || unchecked((uint)(tick-verifiedAt)) >= 750u) {
+            if(verifiedAt==0 || unchecked((uint)(tick-verifiedAt)) >= (verifiedPort==0 ? 250u : 750u)) {
                 try {verifiedPort=FindPort(out verifiedOwner);}
                 catch {verifiedPort=0;verifiedOwner=0;}
                 verifiedAt=tick;
@@ -114,7 +114,10 @@ internal static class PolessSubscription {
     }
     static byte[] Nodes() {
         int pid;
-        string egress = Discover(out pid)==0
+        return NodeResponse(Discover(out pid)!=0);
+    }
+    static byte[] NodeResponse(bool connected) {
+        string egress = !connected
             ? "    type: reject\r\n"
             : "    type: socks5\r\n    server: 127.0.0.1\r\n    port: " + RelayPort + "\r\n    udp: false\r\n";
         return Utf8.GetBytes("proxies:\r\n  - name: PolessVPN\r\n"+egress);
@@ -135,6 +138,7 @@ internal static class PolessSubscription {
         } catch {try {from.Close();to.Close();} catch {}}
     }
     static bool StillPoless(int pid,int port) {
+        if(!BridgePolicy.UpstreamPort(port))return false;
         using(var p=Process.GetProcessById(pid)){
             if(p.SessionId!=0||!p.ProcessName.Equals("poless_core",StringComparison.OrdinalIgnoreCase))return false;
         }
@@ -143,13 +147,38 @@ internal static class PolessSubscription {
             if(nic.Name.Equals("PolessVPN",StringComparison.OrdinalIgnoreCase)&&nic.OperationalStatus==OperationalStatus.Up){up=true;break;}
         return up && Listeners(pid,false).Contains(port) && Listeners(pid,true).Contains(port);
     }
+    // Consume only the SOCKS message. Application data may already be queued
+    // after it. In particular, the CONNECT response belongs under the same
+    // deadline as the greeting or a stalled upstream can exhaust the relay.
+    internal static async Task<byte[]> ReadMessage(NetworkStream stream,bool request) {
+        byte[] head=new byte[4];
+        if(!await ReadExact(stream,head)||head[0]!=5||head[2]!=0)return null;
+        if(request?head[1]!=1:head[1]>8)return null;
+        int type=head[3];
+        if(type!=1&&type!=3&&type!=4)return null;
+        int count=type==1?4:16;
+        if(type==3){
+            var size=new byte[1];
+            if(!await ReadExact(stream,size)||size[0]==0)return null;
+            count=size[0];
+        }
+        var endpoint=new byte[count+2];
+        if(!await ReadExact(stream,endpoint))return null;
+        if(request&&endpoint[count]==0&&endpoint[count+1]==0)return null;
+        int offset=type==3?5:4;
+        var message=new byte[offset+endpoint.Length];
+        Buffer.BlockCopy(head,0,message,0,4);
+        if(type==3)message[4]=(byte)count;
+        Buffer.BlockCopy(endpoint,0,message,offset,endpoint.Length);
+        return message;
+    }
     static async Task Relay(TcpClient local) {
         try {
             using(local)
             using(var upstream=new TcpClient(AddressFamily.InterNetwork)){
                 if(!IPAddress.Loopback.Equals(((IPEndPoint)local.Client.RemoteEndPoint).Address))return;
                 local.NoDelay=true;upstream.NoDelay=true;
-                using(var timer=new Timer(_=>{try{local.Close(); upstream.Close();}catch{}},null,7500,Timeout.Infinite)){
+                using(var timer=new Timer(_=>{try{local.Close(); upstream.Close();}catch{}},null,12000,Timeout.Infinite)){
                     var input=local.GetStream();
                     byte[] hello=new byte[2];
                     if(!await ReadExact(input,hello)||hello[0]!=5||hello[1]==0)return;
@@ -165,10 +194,13 @@ internal static class PolessSubscription {
                     await output.WriteAsync(new byte[]{5,1,0},0,3);
                     if(!await ReadExact(output,hello)||hello[0]!=5||hello[1]!=0)return;
                     await input.WriteAsync(hello,0,2);
-                    byte[] req=new byte[4];
-                    if(!await ReadExact(input,req)||req[0]!=5||req[1]!=1||req[2]!=0)return;
-                    if(req[3]!=1&&req[3]!=3&&req[3]!=4)return;
-                    await output.WriteAsync(req,0,4);
+                    byte[] req=await ReadMessage(input,true);
+                    if(req==null||!StillPoless(pid,port))return;
+                    await output.WriteAsync(req,0,req.Length);
+                    byte[] reply=await ReadMessage(output,false);
+                    if(reply==null)return;
+                    await input.WriteAsync(reply,0,reply.Length);
+                    if(reply[1]!=0)return;
                 }
                 var a=Pump(local,upstream);
                 var b=Pump(upstream,local);
@@ -179,13 +211,23 @@ internal static class PolessSubscription {
     }
     static void AcceptRelays(object state) {
         var listener=(TcpListener)state;
-        try{
-            for(;;) {
+        int failures=0;
+        for(;;) {
+            try{
                 TcpClient c=listener.AcceptTcpClient();
+                failures=0;
                 if(!Connections.Wait(0)){c.Close();continue;}
                 Task.Run(()=>Relay(c));
+            }catch(ObjectDisposedException){return;}
+            catch(InvalidOperationException){return;}
+            catch(SocketException){
+                // An aborted connect must not leave a listening but unattended
+                // socket behind. On persistent error both sockets are released
+                // so the supervising launcher can restart the companion.
+                if(++failures>=10){listener.Stop();return;}
+                Thread.Sleep(120);
             }
-        }catch(ObjectDisposedException){}catch(SocketException){}catch(InvalidOperationException){}
+        }
     }
     static void Reply(NetworkStream stream,string status,string name,byte[] payload,bool head) {
         string header = "HTTP/1.1 " + status + "\r\n" +
@@ -232,13 +274,17 @@ internal static class PolessSubscription {
                     for(int i=1;i<lines.Length-2;i++){
                         int j=lines[i].IndexOf(':');
                         if(j<1){Reply(stream,"400 Bad Request",null,empty,true);return;}
-                        string field=lines[i].Substring(0,j).Trim().ToLowerInvariant();
+                        string field=lines[i].Substring(0,j).ToLowerInvariant();
+                        if(field!=field.Trim()||field.IndexOfAny(new[]{' ','\t','\0'})>=0){
+                            Reply(stream,"400 Bad Request",null,empty,true);return;
+                        }
                         string value=lines[i].Substring(j+1).Trim();
                         if(field=="host") {
                             if(value!=Address){Reply(stream,"403 Forbidden",null,empty,true);return;}
                             hosts++;
                         }
-                        if(field=="origin" || field=="transfer-encoding" || (field=="content-length" && value!="0")){
+                        if(field=="origin" || (field=="sec-fetch-site" && value!="none" && value!="same-origin") ||
+                           field=="transfer-encoding" || (field=="content-length" && value!="0")){
                             Reply(stream,"403 Forbidden",null,empty,true);return;
                         }
                     }
@@ -277,13 +323,18 @@ internal static class PolessSubscription {
                     while(!done.WaitOne(0)) {
                         IAsyncResult op=listener.BeginAcceptTcpClient(null,null);
                         using(WaitHandle ready=op.AsyncWaitHandle) {
-                            if(WaitHandle.WaitAny(new WaitHandle[]{done,ready})==0)break;
+                            int signal;
+                            do{
+                                signal=WaitHandle.WaitAny(new WaitHandle[]{done,ready},1000);
+                                if(!acceptThread.IsAlive)return 3;
+                            }while(signal==WaitHandle.WaitTimeout);
+                            if(signal==0)break;
                             TcpClient c=listener.EndAcceptTcpClient(op);
                             if(!Capacity.WaitOne(0)){c.Close(); continue;}
                             if(!ThreadPool.QueueUserWorkItem(ProcessClient,c)){Capacity.Release();c.Close();}
                         }
                     }
-                }catch(SocketException){return 3;}
+                }catch(SocketException){return 3;}catch(ObjectDisposedException){return 3;}
                 finally{listener.Stop();relay.Stop();}
             }
         }

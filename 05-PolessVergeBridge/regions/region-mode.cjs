@@ -37,7 +37,8 @@ function plan(base,home,backup,enabled){
   check(lines?.length===1&&Buffer.from(text).equals(cfg),'启动设置异常，未覆盖。')
   const nullLine='startup_script: null',ourLine="startup_script: '"+hook.replace(/'/g,"''")+"'"
   check([nullLine,ourLine,'startup_script: '+hook,'startup_script: '+JSON.stringify(hook)].includes(lines[0]),'已设置其他启动脚本，未覆盖。')
-  const updated=Buffer.from(text.replace(/^startup_script:[^\r\n]*/m,()=>enabled?ourLine:nullLine))
+  // PolessVerge supervises RegionHost. Remove only a recognized legacy hook.
+  const updated=Buffer.from(text.replace(/^startup_script:[^\r\n]*/m,()=>nullLine))
   return [[extension,orig,source],[config,cfg,updated]]
 }
 function apply(changes){

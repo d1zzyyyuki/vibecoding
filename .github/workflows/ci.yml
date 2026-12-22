@@ -89,10 +89,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Run offline region tests
+      - name: Check project 05 source allowlist
         working-directory: 05-PolessVergeBridge
-        run: node --test tests/regions.test.cjs
-      - name: Compile check five components
+        run: node tools/audit.cjs --strict
+      - name: Run offline bridge and region tests
+        working-directory: 05-PolessVergeBridge
+        run: node --test "tests/*.test.cjs"
+      - name: Compile five components and run Windows loopback checks
         shell: powershell
         working-directory: 05-PolessVergeBridge
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\Build.ps1
